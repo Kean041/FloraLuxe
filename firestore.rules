@@ -1,0 +1,92 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSelf(userId) {
+      return signedIn() && request.auth.uid == userId;
+    }
+
+    function userRole() {
+      return get(
+        /databases/$(database)/documents/users/$(request.auth.uid)
+      ).data.role;
+    }
+
+    function hasRole(role) {
+      return signedIn() && userRole() == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isRider() {
+      return hasRole('rider');
+    }
+
+    match /users/{userId} {
+      allow get: if isSelf(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isSelf(userId)
+        && request.resource.data.keys().hasOnly([
+          'name', 'email', 'role', 'createdAt'
+        ])
+        && request.resource.data.name is string
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'customer';
+      allow update: if isAdmin()
+        || (isSelf(userId)
+          && request.resource.data.role == resource.data.role
+          && request.resource.data.email == resource.data.email
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['name', 'updatedAt']));
+      allow delete: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow read: if signedIn();
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (signedIn()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['stock', 'updatedAt'])
+          && resource.data.stock is int
+          && request.resource.data.stock is int
+          && request.resource.data.stock >= 0
+          && request.resource.data.stock < resource.data.stock);
+    }
+
+    match /carts/{userId} {
+      allow read, write: if isSelf(userId);
+    }
+
+    match /orders/{orderId} {
+      allow read: if isAdmin()
+        || isRider()
+        || (signedIn() && resource.data.customerId == request.auth.uid);
+      allow create: if hasRole('customer')
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == 'placed'
+        && request.resource.data.keys().hasOnly([
+          'id', 'customerId', 'customer', 'address', 'lines',
+          'total', 'deliveryAt', 'status', 'createdAt'
+        ])
+        && request.resource.data.lines is list
+        && request.resource.data.total is number;
+      allow update: if (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && resource.data.status in ['placed', 'preparing']
+          && request.resource.data.status in ['preparing', 'ready'])
+        || (isRider()
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'updatedAt'])
+          && resource.data.status in ['ready', 'pickedUp']
+          && request.resource.data.status in ['pickedUp', 'delivered']);
+      allow delete: if isAdmin();
+    }
+  }
+}
