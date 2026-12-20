@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 
 import '../models/flora_models.dart';
 import '../widgets/common_widgets.dart';
@@ -6,6 +6,9 @@ import '../widgets/common_widgets.dart';
 class RiderShell extends StatefulWidget {
   const RiderShell({
     required this.name,
+    required this.email,
+    required this.details,
+    required this.onSave,
     required this.orders,
     required this.onAdvanceOrder,
     required this.onSignOut,
@@ -13,8 +16,11 @@ class RiderShell extends StatefulWidget {
   });
 
   final String name;
+  final String email;
+  final ProfileDetails details;
+  final SaveProfile onSave;
   final List<FloraOrder> orders;
-  final ValueChanged<FloraOrder> onAdvanceOrder;
+  final void Function(BuildContext, FloraOrder) onAdvanceOrder;
   final VoidCallback onSignOut;
 
   @override
@@ -26,13 +32,16 @@ class _RiderShellState extends State<RiderShell> {
 
   @override
   Widget build(BuildContext context) {
-    final active = widget.orders
-        .where(
-          (order) =>
-              order.status == OrderStatus.ready ||
-              order.status == OrderStatus.pickedUp,
-        )
-        .toList();
+    final active =
+        widget.orders
+            .where(
+              (order) =>
+                  order.status == OrderStatus.ready ||
+                  order.status == OrderStatus.accepted ||
+                  order.status == OrderStatus.pickedUp,
+            )
+            .toList()
+          ..sort((a, b) => a.deliveryAt.compareTo(b.deliveryAt));
     final pages = [
       _RiderOverviewPage(
         name: widget.name,
@@ -40,26 +49,43 @@ class _RiderShellState extends State<RiderShell> {
         onAdvance: widget.onAdvanceOrder,
       ),
       _RiderHistoryPage(orders: widget.orders),
-      ProfilePage(name: widget.name, onSignOut: widget.onSignOut),
+      ProfilePage(
+        name: widget.name,
+        email: widget.email,
+        details: widget.details,
+        onSave: widget.onSave,
+        onSignOut: widget.onSignOut,
+      ),
     ];
     return Scaffold(
       body: SafeArea(
-        child: IndexedStack(index: _tab, children: pages),
+        child: ShopFrame(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0.018, 0),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            ),
+            child: KeyedSubtree(key: ValueKey(_tab), child: pages[_tab]),
+          ),
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
         onDestinationSelected: (index) => setState(() => _tab = index),
+        animationDuration: const Duration(milliseconds: 260),
         destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.delivery_dining_outlined),
-            selectedIcon: Icon(Icons.delivery_dining),
-            label: 'Deliveries',
-          ),
-          NavigationDestination(icon: Icon(Icons.history), label: 'History'),
-          NavigationDestination(
-            icon: Icon(Icons.person_outline),
-            label: 'Profile',
-          ),
+          NavigationDestination(icon: FloraNavIcon('🛵'), label: 'Deliveries'),
+          NavigationDestination(icon: FloraNavIcon('📍'), label: 'History'),
+          NavigationDestination(icon: FloraNavIcon('👤'), label: 'Profile'),
         ],
       ),
     );
@@ -75,7 +101,7 @@ class _RiderOverviewPage extends StatelessWidget {
 
   final String name;
   final List<FloraOrder> orders;
-  final ValueChanged<FloraOrder> onAdvance;
+  final void Function(BuildContext, FloraOrder) onAdvance;
 
   @override
   Widget build(BuildContext context) {
@@ -96,14 +122,16 @@ class _RiderOverviewPage extends StatelessWidget {
                 return OrderCard(
                   order: order,
                   action: FilledButton.icon(
-                    onPressed: () => onAdvance(order),
-                    icon: Icon(
-                      order.status == OrderStatus.ready
-                          ? Icons.local_shipping_outlined
-                          : Icons.check,
-                    ),
+                    onPressed: () => onAdvance(context, order),
+                    icon: Icon(switch (order.status) {
+                      OrderStatus.ready => Icons.local_shipping_outlined,
+                      OrderStatus.pickedUp => Icons.add_a_photo_outlined,
+                      _ => Icons.check,
+                    }),
                     label: Text(
                       order.status == OrderStatus.ready
+                          ? 'Accept delivery'
+                          : order.status == OrderStatus.accepted
                           ? 'Pick up order'
                           : 'Mark delivered',
                     ),

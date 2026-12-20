@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../models/flora_models.dart';
+import 'shop_photo.dart';
 
 class FirebaseAccount {
   const FirebaseAccount({required this.uid, required this.account});
@@ -14,11 +18,13 @@ class FirebaseCart {
   const FirebaseCart({
     required this.quantities,
     required this.customProducts,
+    required this.customizations,
     required this.favorites,
   });
 
   final Map<String, int> quantities;
   final Map<String, FlowerProduct> customProducts;
+  final Map<String, CustomBouquetOptions> customizations;
   final Set<String> favorites;
 }
 
@@ -63,6 +69,8 @@ class FirebaseFloraRepository {
     required String name,
     required String email,
     required String password,
+    required String phone,
+    required bool requestRider,
   }) async {
     final credential = await _auth.createUserWithEmailAndPassword(
       email: email,
@@ -77,15 +85,136 @@ class FirebaseFloraRepository {
     await user.updateDisplayName(name);
     await _firestore.collection('users').doc(user.uid).set({
       'name': name,
+      'phone': phone,
+      if (requestRider) 'riderRequested': true,
       'email': email,
       'role': AccountRole.customer.name,
       'createdAt': FieldValue.serverTimestamp(),
     });
     return FirebaseAccount(
       uid: user.uid,
-      account: DemoAccount(AccountRole.customer, name, email),
+      account: DemoAccount(
+        AccountRole.customer,
+        name,
+        email,
+        details: ProfileDetails(phone: phone),
+        riderRequested: requestRider,
+      ),
     );
   }
+
+  Future<void> resetPassword(String email) =>
+      _auth.sendPasswordResetEmail(email: email);
+
+  Future<List<FirebaseAccount>> riders() async {
+    final result = await _firestore
+        .collection('users')
+        .where('role', isEqualTo: AccountRole.rider.name)
+        .get(const GetOptions(source: Source.server));
+    return result.docs.map(_readProfile).toList();
+  }
+
+  Future<List<FirebaseAccount>> riderRequests() async {
+    final result = await _firestore
+        .collection('users')
+        .where('riderRequested', isEqualTo: true)
+        .get(const GetOptions(source: Source.server));
+    return result.docs
+        .map(_readProfile)
+        .where((a) => a.account.role == AccountRole.customer)
+        .toList();
+  }
+
+  Future<FirebaseAccount?> findByEmail(String email) async {
+    final result = await _firestore
+        .collection('users')
+        .where('email', isEqualTo: email)
+        .limit(2)
+        .get(const GetOptions(source: Source.server));
+    if (result.docs.length > 1) {
+      throw const FirebaseDataException(
+        'More than one profile matches this email. Check the accounts before approving.',
+      );
+    }
+    return result.docs.isEmpty ? null : _readProfile(result.docs.single);
+  }
+
+  Future<void> changeRiderAccess(
+    FirebaseAccount target, {
+    required bool decline,
+  }) async {
+    final role = target.account.role;
+    if ((decline &&
+            (!target.account.riderRequested || role != AccountRole.customer)) ||
+        role == AccountRole.admin ||
+        target.uid == _auth.currentUser?.uid) {
+      throw const FirebaseDataException(
+        'Florist accounts cannot be changed here.',
+      );
+    }
+    final ref = _firestore.collection('users').doc(target.uid);
+    final removing = role == AccountRole.rider;
+    Timestamp? lastAssignment;
+    if (removing) {
+      const server = GetOptions(source: Source.server);
+      lastAssignment =
+          (await ref.get(server)).data()?['lastAssignmentAt'] as Timestamp?;
+      final orders = await _firestore
+          .collection('orders')
+          .where('riderId', isEqualTo: target.uid)
+          .get(server);
+      if (orders.docs.any(
+        (d) => d.data()['status'] != OrderStatus.delivered.name,
+      )) {
+        throw const FirebaseDataException(
+          'This rider still has active deliveries. Finish them before removing access.',
+        );
+      }
+    }
+    await _firestore.runTransaction((tx) async {
+      final data = (await tx.get(ref)).data();
+      if (data == null ||
+          data['email'] != target.account.email ||
+          data['role'] != role.name ||
+          (data['riderRequested'] == true) != target.account.riderRequested ||
+          (removing && data['lastAssignmentAt'] != lastAssignment)) {
+        throw const FirebaseDataException(
+          'The account or its assignments changed. Refresh and try again.',
+        );
+      }
+      tx.update(ref, {
+        'riderRequested': FieldValue.delete(),
+        'role': removing || decline
+            ? AccountRole.customer.name
+            : AccountRole.rider.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Stream<List<ProductReview>> watchReviews(String id) => _firestore
+      .collection('reviews')
+      .where('productId', isEqualTo: id)
+      .snapshots()
+      .map(
+        (snapshot) => snapshot.docs.map((doc) {
+          final data = doc.data();
+          return ProductReview(
+            id,
+            data['rating'] as int,
+            data['comment'] as String,
+          );
+        }).toList(),
+      );
+
+  Future<void> saveReview(String orderId, int index, ProductReview review) =>
+      _firestore.collection('reviews').doc('${orderId}_$index').set({
+        'orderId': orderId,
+        'line': index,
+        'productId': review.productId,
+        'rating': review.rating,
+        'comment': review.comment,
+      });
 
   Future<void> signOut() => _auth.signOut();
 
@@ -108,10 +237,19 @@ class FirebaseFloraRepository {
     if (role == AccountRole.customer) {
       query = query.where('customerId', isEqualTo: uid);
     }
+    if (role == AccountRole.rider) {
+      query = query.where('riderId', isEqualTo: uid);
+    }
     return query.snapshots().map(
-      (snapshot) => snapshot.docs
-          .map((document) => _orderFromMap(document.id, document.data()))
-          .toList(),
+      (snapshot) =>
+          (snapshot.docs.toList()..sort((a, b) {
+                int time(Map<String, dynamic> data) =>
+                    (data['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ??
+                    0;
+                return time(b.data()).compareTo(time(a.data()));
+              }))
+              .map((document) => _orderFromMap(document.id, document.data()))
+              .toList(),
     );
   }
 
@@ -135,6 +273,7 @@ class FirebaseFloraRepository {
       return const FirebaseCart(
         quantities: {},
         customProducts: {},
+        customizations: {},
         favorites: {},
       );
     }
@@ -182,6 +321,29 @@ class FirebaseFloraRepository {
         );
       }
     }
+    final rawCustomizations = data['customizations'];
+    if (rawCustomizations != null && rawCustomizations is! Map) {
+      throw const FirebaseDataException(
+        'The saved cart has invalid customizations.',
+      );
+    }
+    final customizations = <String, CustomBouquetOptions>{};
+    if (rawCustomizations is Map) {
+      for (final entry in rawCustomizations.entries) {
+        if (entry.key is! String || entry.value is! Map) {
+          throw const FirebaseDataException(
+            'The saved cart contains invalid customizations.',
+          );
+        }
+        try {
+          customizations[entry.key as String] = CustomBouquetOptions.fromMap(
+            Map<String, dynamic>.from(entry.value as Map),
+          );
+        } on FormatException catch (error) {
+          throw FirebaseDataException(error.message);
+        }
+      }
+    }
     final rawFavorites = data['favorites'];
     if (rawFavorites != null &&
         (rawFavorites is! List ||
@@ -193,6 +355,7 @@ class FirebaseFloraRepository {
     return FirebaseCart(
       quantities: quantities,
       customProducts: customProducts,
+      customizations: customizations,
       favorites: rawFavorites == null
           ? <String>{}
           : Set<String>.from(rawFavorites as List),
@@ -203,6 +366,7 @@ class FirebaseFloraRepository {
     required String uid,
     required Map<String, int> quantities,
     required Map<String, FlowerProduct> customProducts,
+    required Map<String, CustomBouquetOptions> customizations,
     required Set<String> favorites,
   }) {
     return _firestore.collection('carts').doc(uid).set({
@@ -210,6 +374,10 @@ class FirebaseFloraRepository {
       'customProducts': {
         for (final entry in customProducts.entries)
           entry.key: _productToMap(entry.value),
+      },
+      'customizations': {
+        for (final entry in customizations.entries)
+          entry.key: entry.value.toMap(),
       },
       'favorites': favorites.toList(),
       'updatedAt': FieldValue.serverTimestamp(),
@@ -224,47 +392,19 @@ class FirebaseFloraRepository {
     });
   }
 
-  Future<int> seedStarterCatalog(List<FlowerProduct> products) async {
-    final collection = _firestore.collection('products');
-    final references = [
-      for (final product in products) collection.doc(product.id),
-    ];
-    final existingProducts = await collection.limit(1).get();
-    if (existingProducts.docs.isNotEmpty) {
-      final existingStarterProducts = await Future.wait(
-        references.map((reference) => reference.get()),
-      );
-      if (existingStarterProducts.every((snapshot) => snapshot.exists)) {
-        return 0;
-      }
-      throw const FirebaseDataException(
-        'The catalog already contains products. Starter items were not added.',
-      );
-    }
-
-    return _firestore.runTransaction((transaction) async {
-      final snapshots = <DocumentSnapshot<Map<String, dynamic>>>[];
-      for (final reference in references) {
-        snapshots.add(await transaction.get(reference));
-      }
-      if (snapshots.every((snapshot) => snapshot.exists)) {
-        return 0;
-      }
-      if (snapshots.any((snapshot) => snapshot.exists)) {
-        throw const FirebaseDataException(
-          'Some starter products already exist. No products were added.',
-        );
-      }
-      for (var index = 0; index < products.length; index++) {
-        transaction.set(references[index], {
-          ..._productToMap(products[index]),
-          'createdAt': FieldValue.serverTimestamp(),
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      }
-      return products.length;
-    });
-  }
+  Future<void> updateDisplayName(
+    String uid,
+    String name,
+    ProfileDetails? details,
+  ) => _firestore.collection('users').doc(uid).update({
+    'name': name,
+    if (details != null) ...{
+      'phone': details.phone,
+      'notifications': details.notifications,
+      if (details.photo != null) 'photo': Blob(details.photo!),
+    },
+    'updatedAt': FieldValue.serverTimestamp(),
+  });
 
   Future<void> updateProduct(FlowerProduct product) {
     return _firestore.collection('products').doc(product.id).update({
@@ -292,8 +432,8 @@ class FirebaseFloraRepository {
           'This product has an invalid stock value.',
         );
       }
-      final stock = (data['stock'] as num).toInt();
-      final newStock = (stock + change).clamp(0, 9999);
+      final stock = data['stock'] as num;
+      final newStock = stockValue((stock + change).clamp(0, 9999));
       transaction.update(reference, {
         'stock': newStock,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -302,102 +442,193 @@ class FirebaseFloraRepository {
   }
 
   Future<void> placeOrder({
-    required String uid,
-    required String customer,
     required List<CartLine> lines,
     required String address,
     required DateTime deliveryAt,
+    required PaymentMethod paymentMethod,
   }) async {
-    final orderReference = _firestore.collection('orders').doc();
-    final cartReference = _firestore.collection('carts').doc(uid);
-    final productReferences = <String, DocumentReference<Map<String, dynamic>>>{
-      for (final line in lines)
-        if (!line.product.id.startsWith('custom_'))
-          line.product.id: _firestore
-              .collection('products')
-              .doc(line.product.id),
-    };
+    final uid = _auth.currentUser?.uid;
+    if (uid == null) {
+      throw const FirebaseDataException('Sign in again to place an order.');
+    }
+    final cartRef = _firestore.collection('carts').doc(uid);
+    final profileRef = _firestore.collection('users').doc(uid);
+    final orderRef = _firestore.collection('orders').doc();
+    const changed = FirebaseDataException(
+      'Your cart changed. Go back and review the items before placing your order.',
+    );
+    if (lines.isEmpty || lines.length > maxCheckoutLines) throw changed;
 
-    await _firestore.runTransaction((transaction) async {
-      final productSnapshots =
-          <String, DocumentSnapshot<Map<String, dynamic>>>{};
-      final cartSnapshot = await transaction.get(cartReference);
-      for (final entry in productReferences.entries) {
-        productSnapshots[entry.key] = await transaction.get(entry.value);
-      }
-
-      for (final line in lines) {
-        if (line.product.id.startsWith('custom_')) continue;
-        final snapshot = productSnapshots[line.product.id]!;
-        final data = snapshot.data();
-        if (!snapshot.exists || data == null || data['stock'] is! num) {
-          throw FirebaseDataException(
-            '${line.product.name} is no longer available.',
-          );
-        }
-        if ((data['stock'] as num).toInt() < line.quantity) {
-          throw FirebaseDataException(
-            'There is not enough stock for ${line.product.name}.',
-          );
-        }
-      }
-
-      for (final line in lines) {
-        if (line.product.id.startsWith('custom_')) continue;
-        final reference = productReferences[line.product.id]!;
-        final stock =
-            (productSnapshots[line.product.id]!.data()!['stock'] as num)
-                .toInt();
-        transaction.update(reference, {
-          'stock': stock - line.quantity,
-          'updatedAt': FieldValue.serverTimestamp(),
-        });
-      }
-
-      final orderNumber =
-          'FL-${orderReference.id.substring(0, 8).toUpperCase()}';
-      transaction.set(orderReference, {
-        'id': orderNumber,
-        'customerId': uid,
-        'customer': customer,
-        'address': address,
-        'lines': [
-          for (final line in lines)
-            {
-              'productId': line.product.id,
-              'name': line.product.name,
-              'category': line.product.category,
-              'description': line.product.description,
-              'price': line.product.price,
-              'stock': line.product.stock,
-              'quantity': line.quantity,
-            },
-        ],
-        'total': lines.fold<double>(80, (total, line) => total + line.total),
-        'deliveryAt': Timestamp.fromDate(deliveryAt),
-        'status': OrderStatus.placed.name,
-        'createdAt': FieldValue.serverTimestamp(),
-      });
-      final existingFavorites = cartSnapshot.data()?['favorites'];
-      if (existingFavorites != null && existingFavorites is! List) {
+    // Re-read everything on each Firestore retry. No writes until every
+    // listing and the saved cart agree with the checkout the customer saw.
+    await _firestore.runTransaction<void>((tx) async {
+      final profile = (await tx.get(profileRef)).data();
+      if (profile == null ||
+          profile['role'] != 'customer' ||
+          profile['name'] is! String) {
         throw const FirebaseDataException(
-          'The saved cart has invalid favorites.',
+          'Sign in with a customer account to place an order.',
         );
       }
-      transaction.set(cartReference, {
+      final cart = _cartFromDocument(await tx.get(cartRef));
+      final quantities = {
+        for (final line in lines) line.product.id: line.quantity,
+      };
+      if (quantities.length != lines.length ||
+          !mapEquals(quantities, cart.quantities)) {
+        throw changed;
+      }
+      final items = <Map<String, dynamic>>[];
+      final sales =
+          <DocumentReference<Map<String, dynamic>>, Map<String, dynamic>>{};
+      var cents = (deliveryFee * 100).round();
+      for (final line in lines) {
+        final p = line.product;
+        final qty = line.quantity;
+        if (qty < 1 || qty > 99) throw changed;
+        final options = cart.customizations[p.id];
+        if (options != null) {
+          if (!p.id.startsWith('custom_') ||
+              !cart.customProducts.containsKey(p.id) ||
+              qty != 1 ||
+              p.price != options.displayPrice ||
+              p.description != options.description) {
+            throw changed;
+          }
+          items.add({
+            'productId': p.id,
+            'name': 'Custom Bouquet',
+            'category': 'Custom',
+            'stock': 1,
+            'description': options.description,
+            'options': options.toMap(),
+            'quantity': 1,
+            'price': options.displayPrice,
+          });
+        } else {
+          if (cart.customProducts.containsKey(p.id)) throw changed;
+          final ref = _firestore.collection('products').doc(p.id);
+          final data = (await tx.get(ref)).data();
+          if (data == null) {
+            throw FirebaseDataException(
+              '${p.name} is no longer available. Remove it from your cart.',
+            );
+          }
+          final product = _productFromMap(p.id, data);
+          if (product.price != p.price ||
+              product.name != p.name ||
+              product.category != p.category ||
+              product.description != p.description ||
+              product.price <= 0) {
+            throw changed;
+          }
+          if (product.stock < qty) {
+            throw FirebaseDataException(
+              'Not enough stock for ${p.name}. Update your cart.',
+            );
+          }
+          sales[ref] = {
+            'stock': stockValue(product.stock - qty),
+            'saleLine': items.length,
+            'updatedAt': FieldValue.serverTimestamp(),
+          };
+          items.add({
+            'productId': p.id,
+            'name': product.name,
+            'category': product.category,
+            'description': product.description,
+            'stock': product.stock,
+            'price': product.price,
+            'quantity': qty,
+          });
+        }
+        cents += (p.price * 100).round() * qty;
+      }
+      for (final sale in sales.entries) {
+        tx.update(sale.key, sale.value);
+      }
+      tx.set(orderRef, {
+        'id': 'FL-${orderRef.id.substring(0, 8).toUpperCase()}',
+        'customerId': uid,
+        'customer': profile['name'],
+        'address': address.trim(),
+        'deliveryAt': Timestamp.fromDate(deliveryAt),
+        'paymentMethod': paymentMethod.name,
+        'status': OrderStatus.placed.name,
+        'createdAt': FieldValue.serverTimestamp(),
+        'lines': items,
+        'total': cents / 100,
+      });
+      tx.update(cartRef, {
         'items': <String, int>{},
-        'customProducts': <String, Map<String, dynamic>>{},
-        'favorites': existingFavorites ?? <String>[],
+        'customProducts': <String, dynamic>{},
+        'customizations': <String, dynamic>{},
+        'lastOrderId': orderRef.id,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
   }
 
-  Future<void> updateOrderStatus(String documentId, OrderStatus status) {
-    return _firestore.collection('orders').doc(documentId).update({
+  Future<void> updateOrderStatus(
+    String documentId,
+    OrderStatus status, {
+    String? riderId,
+    String? riderName,
+  }) {
+    if (status == OrderStatus.delivered) {
+      throw const FirebaseDataException('A delivery photo is required.');
+    }
+    final order = _firestore.collection('orders').doc(documentId);
+    final changes = <String, dynamic>{
       'status': status.name,
+      'riderId': ?riderId,
+      'riderName': ?riderName,
       'updatedAt': FieldValue.serverTimestamp(),
+    };
+    if (riderId == null) return order.update(changes);
+    // A concurrent removal must see the assignment, or the assignment must fail.
+    final batch = _firestore.batch();
+    batch.update(order, changes);
+    batch.update(_firestore.collection('users').doc(riderId), {
+      'lastAssignmentAt': FieldValue.serverTimestamp(),
     });
+    return batch.commit();
+  }
+
+  Future<void> confirmDelivery(String documentId, Uint8List photo) async {
+    if (photo.isEmpty || photo.length > maxShopPhotoBytes) {
+      throw const FirebaseDataException('Choose a different delivery photo.');
+    }
+    final order = _firestore.collection('orders').doc(documentId);
+    // A transaction requires the server to confirm the handoff. Do not
+    // optimistically show a delivered order while the photo is still offline.
+    await _firestore.runTransaction((tx) async {
+      final data = (await tx.get(order)).data();
+      if (data == null ||
+          data['status'] != OrderStatus.pickedUp.name ||
+          data['riderId'] != _auth.currentUser?.uid) {
+        throw const FirebaseDataException(
+          'This delivery has changed. Close this window and check your orders.',
+        );
+      }
+      tx.set(order.collection('proof').doc('delivery'), {'photo': Blob(photo)});
+      tx.update(order, {
+        'status': OrderStatus.delivered.name,
+        'hasDeliveryProof': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  Future<Uint8List> _loadDeliveryProof(String documentId) async {
+    final proof = await _firestore
+        .doc('orders/$documentId/proof/delivery')
+        .get(const GetOptions(source: Source.server));
+    final photo = proof.data()?['photo'];
+    if (photo is! Blob) {
+      throw const FirebaseDataException('The delivery photo is unavailable.');
+    }
+    return photo.bytes;
   }
 
   Future<FirebaseAccount> _loadAccount(User user) async {
@@ -425,6 +656,12 @@ class FirebaseFloraRepository {
       );
     }
 
+    return _readProfile(document);
+  }
+
+  static FirebaseAccount _readProfile(
+    DocumentSnapshot<Map<String, dynamic>> document,
+  ) {
     final data = document.data();
     if (data == null) {
       throw const FirebaseDataException('Your user profile is empty.');
@@ -444,8 +681,18 @@ class FirebaseFloraRepository {
       );
     }
     return FirebaseAccount(
-      uid: user.uid,
-      account: DemoAccount(role.first, name, email),
+      uid: document.id,
+      account: DemoAccount(
+        role.first,
+        name,
+        email,
+        riderRequested: data['riderRequested'] == true,
+        details: ProfileDetails(
+          phone: data['phone'] as String? ?? '',
+          photo: (data['photo'] as Blob?)?.bytes,
+          notifications: data['notifications'] as bool? ?? true,
+        ),
+      ),
     );
   }
 
@@ -465,14 +712,15 @@ class FirebaseFloraRepository {
       category: data['category'] as String,
       description: data['description'] as String,
       price: price.toDouble(),
-      stock: stock.toInt(),
+      stock: stockValue(stock),
+      photo: (data['photo'] as Blob?)?.bytes,
+      photoAsset: data['photoAsset'] is String
+          ? data['photoAsset'] as String
+          : null,
     );
   }
 
-  static FloraOrder _orderFromMap(
-    String documentId,
-    Map<String, dynamic> data,
-  ) {
+  FloraOrder _orderFromMap(String documentId, Map<String, dynamic> data) {
     final rawLines = data['lines'];
     if (data['id'] is! String ||
         data['customer'] is! String ||
@@ -489,6 +737,16 @@ class FirebaseFloraRepository {
       final line = Map<String, dynamic>.from(rawLine);
       final price = line['price'];
       final stock = line['stock'];
+      if (line['options'] is Map) {
+        final options = CustomBouquetOptions.fromMap(
+          Map<String, dynamic>.from(line['options'] as Map),
+        );
+        line.addAll({
+          'name': 'Custom Bouquet',
+          'category': 'Custom',
+          'description': options.description,
+        });
+      }
       final quantity = line['quantity'];
       if (line['productId'] is! String ||
           line['name'] is! String ||
@@ -507,7 +765,7 @@ class FirebaseFloraRepository {
             category: line['category'] as String,
             description: line['description'] as String,
             price: price.toDouble(),
-            stock: stock.toInt(),
+            stock: stockValue(stock),
           ),
           quantity: quantity.toInt(),
         ),
@@ -531,11 +789,25 @@ class FirebaseFloraRepository {
     return FloraOrder(
       id: data['id'] as String,
       documentId: documentId,
+      paymentMethod: data['paymentMethod'] == 'gcash'
+          ? PaymentMethod.gcash
+          : PaymentMethod.cod,
+      customerId: data['customerId'] as String?,
+      riderId: data['riderId'] as String?,
+      riderName: data['riderName'] as String?,
       customer: data['customer'] as String,
       address: data['address'] as String,
       lines: lines,
       total: (data['total'] as num).toDouble(),
       deliveryAt: date,
+      deliveredAt: status.first == OrderStatus.delivered
+          ? (data['updatedAt'] as Timestamp?)?.toDate()
+          : null,
+      loadDeliveryProof:
+          status.first == OrderStatus.delivered &&
+              data['hasDeliveryProof'] == true
+          ? () => _loadDeliveryProof(documentId)
+          : null,
       status: status.first,
     );
   }
@@ -546,5 +818,7 @@ class FirebaseFloraRepository {
     'description': product.description,
     'price': product.price,
     'stock': product.stock,
+    'photo': product.photo == null ? null : Blob(product.photo!),
+    'photoAsset': product.photoAsset,
   };
 }

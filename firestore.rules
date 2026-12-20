@@ -28,12 +28,20 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
+      function validProfile() {
+        let data = request.resource.data;
+        return data.get('phone', '') is string && data.get('phone', '').size() <= 20
+          && data.get('notifications', true) is bool
+          && (!('photo' in data) || (data.photo is bytes && data.photo.size() <= 200000));
+      }
       allow get: if isSelf(userId) || isAdmin();
       allow list: if isAdmin();
       allow create: if isSelf(userId)
         && request.resource.data.keys().hasOnly([
-          'name', 'email', 'role', 'createdAt'
+          'name', 'email', 'role', 'createdAt', 'phone', 'riderRequested'
         ])
+        && validProfile()
+        && request.resource.data.get('riderRequested', false) is bool
         && request.resource.data.name is string
         && request.resource.data.email == request.auth.token.email
         && request.resource.data.role == 'customer';
@@ -42,50 +50,202 @@ service cloud.firestore {
           && request.resource.data.role == resource.data.role
           && request.resource.data.email == resource.data.email
           && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['name', 'updatedAt']));
+            .hasOnly(['name', 'phone', 'photo', 'notifications', 'updatedAt']) && validProfile());
       allow delete: if isAdmin();
     }
 
     match /products/{productId} {
+      // Stock may decrease only for this exact line of a newly placed order.
+      // The private cart links the writes without exposing order IDs in products.
+      function sale() {
+        let next = request.resource.data;
+        let cart = getAfter(/databases/$(database)/documents/carts/$(request.auth.uid)).data;
+        let path = /databases/$(database)/documents/orders/$(cart.lastOrderId);
+        let order = getAfter(path).data;
+        let line = order.lines[next.saleLine];
+        return next.diff(resource.data).affectedKeys().hasOnly(['stock','updatedAt','saleLine'])
+          && next.updatedAt == request.time && next.saleLine is int && next.saleLine >= 0
+          && !exists(path) && order.customerId == request.auth.uid
+          && line.productId == productId && !('options' in line)
+          && next.stock >= 0
+          && next.stock == (math.round(resource.data.stock * 100) - line.quantity * 100) / 100.0;
+      }
       allow read: if signedIn();
       allow create, delete: if isAdmin();
-      allow update: if isAdmin()
-        || (signedIn()
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['stock', 'updatedAt'])
-          && resource.data.stock is int
-          && request.resource.data.stock is int
-          && request.resource.data.stock >= 0
-          && request.resource.data.stock < resource.data.stock);
+      allow update: if isAdmin() || (signedIn() && sale());
     }
 
     match /carts/{userId} {
-      allow read, write: if isSelf(userId);
+      function validCount(n) {
+        return n is int && n >= 0 && n <= 20;
+      }
+      function validBouquet(line) {
+        let o = line.options;
+        let f = o.flowers;
+        let count = f.Rose + f.Tulip + f.Lily;
+        return o.keys().hasOnly(['flowers','size','wrapper','ribbon','message'])
+          && f.keys().hasOnly(['Rose','Tulip','Lily'])
+          && validCount(f.Rose) && validCount(f.Tulip) && validCount(f.Lily)
+          && count > 0 && count <= 30
+          && o.ribbon in ['Pink Ribbon','White Ribbon','No Ribbon']
+          && o.message is string && o.message.size() <= 160
+          && line.price == f.Rose * 60 + f.Tulip * 45 + f.Lily * 70
+            + {'Small':0,'Medium':50,'Large':100}[o.size]
+            + {'Kraft':0,'Cellophane':30}[o.wrapper];
+      }
+
+      // Verify custom prices separately from the order checks to stay
+      // within Firestore's per-write expression budget.
+      function validCustomAt(lines, i) {
+        return i >= lines.size() || !('options' in lines[i]) || validBouquet(lines[i]);
+      }
+      function validCheckoutCart() {
+        let id = request.resource.data.lastOrderId;
+        let order = getAfter(/databases/$(database)/documents/orders/$(id)).data;
+        return order.customerId == userId && order.createdAt == request.time
+          && validCustomAt(order.lines, 0) && validCustomAt(order.lines, 1)
+          && validCustomAt(order.lines, 2) && validCustomAt(order.lines, 3);
+      }
+      allow read, delete: if isSelf(userId);
+      allow create, update: if isSelf(userId)
+        && (!('lastOrderId' in request.resource.data) || validCheckoutCart());
+    }
+
+    match /reviews/{reviewId} {
+      function purchased(review) {
+        let order = get(/databases/$(database)/documents/orders/$(review.orderId)).data;
+        return order.customerId == request.auth.uid && order.status == 'delivered'
+          && review.line is int && review.line >= 0 && review.line < order.lines.size()
+          && order.lines[review.line].productId == review.productId
+          && reviewId == review.orderId + '_' + string(review.line);
+      }
+      allow read: if signedIn();
+      allow create, update: if hasRole('customer')
+        && request.resource.data.keys().hasOnly(['orderId','line','productId','rating','comment'])
+        && request.resource.data.rating is int
+        && request.resource.data.rating >= 1 && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.comment.size() > 0 && request.resource.data.comment.size() <= 500
+        && purchased(request.resource.data);
     }
 
     match /orders/{orderId} {
-      allow read: if isAdmin()
-        || isRider()
-        || (signedIn() && resource.data.customerId == request.auth.uid);
-      allow create: if hasRole('customer')
-        && request.resource.data.customerId == request.auth.uid
-        && request.resource.data.status == 'placed'
-        && request.resource.data.keys().hasOnly([
-          'id', 'customerId', 'customer', 'address', 'lines',
-          'total', 'deliveryAt', 'status', 'createdAt'
-        ])
-        && request.resource.data.lines is list
-        && request.resource.data.total is number;
-      allow update: if (isAdmin()
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'updatedAt'])
-          && resource.data.status in ['placed', 'preparing']
-          && request.resource.data.status in ['preparing', 'ready'])
-        || (isRider()
-          && request.resource.data.diff(resource.data).affectedKeys()
-            .hasOnly(['status', 'updatedAt'])
-          && resource.data.status in ['ready', 'pickedUp']
-          && request.resource.data.status in ['pickedUp', 'delivered']);
+      function validListing(line, index) {
+        let product = getAfter(/databases/$(database)/documents/products/$(line.productId)).data;
+        return line.keys().hasOnly(['productId','name','category','description','price','quantity','stock'])
+          && math.round(line.stock * 100) == math.round(product.stock * 100) + 100 * line.quantity
+          && product.saleLine == index && product.updatedAt == request.time
+          && product.price == line.price && line.price > 0
+          && product.name == line.name && product.category == line.category
+          && product.description == line.description;
+      }
+      function customLine(line, cart) {
+        return line.keys().hasOnly(['productId','options','name','category','description','stock','quantity','price'])
+          && line.name == 'Custom Bouquet' && line.category == 'Custom' && line.stock == 1
+          && line.description is string && line.description.size() <= 350
+          && line.productId.matches('custom_[0-9]+') && line.quantity == 1
+          && cart.customizations[line.productId] == line.options;
+      }
+      function validLine(line, index, cart) {
+        return cart.items[line.productId] == line.quantity
+          && ('options' in line
+            ? customLine(line, cart)
+            : (line.productId.matches('[A-Za-z0-9_-]+') && line.quantity is int
+              && line.quantity > 0 && line.quantity <= 99 && validListing(line, index)));
+      }
+      function amount(lines, index, cart) {
+        return index >= lines.size() ? 0
+          : (validLine(lines[index], index, cart)
+            ? math.round(lines[index].price * 100) * lines[index].quantity : -1);
+      }
+      function validTotal(o, cart) {
+        let a = amount(o.lines, 0, cart);
+        let b = amount(o.lines, 1, cart);
+        let c = amount(o.lines, 2, cart);
+        let d = amount(o.lines, 3, cart);
+        return a >= 0 && b >= 0 && c >= 0 && d >= 0
+          && o.total == (8000 + a + b + c + d) / 100.0;
+      }
+      function checkout() {
+        let o = request.resource.data;
+        let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+        let path = /databases/$(database)/documents/carts/$(request.auth.uid);
+        let cart = get(path).data;
+        let after = getAfter(path).data;
+        return profile.role == 'customer' && o.customerId == request.auth.uid
+          && o.customer == profile.name && o.customer is string
+          && orderId.matches('[A-Za-z0-9]{20}')
+          && o.id == 'FL-' + orderId[0:8].upper()
+          && o.keys().hasOnly(['id','customerId','customer','address','deliveryAt','paymentMethod',
+              'lines','total','status','createdAt'])
+          && o.status == 'placed' && o.createdAt == request.time
+          && o.address is string && o.address.size() >= 5 && o.address.size() <= 300
+          && o.deliveryAt is timestamp && o.deliveryAt > request.time
+          && o.deliveryAt <= request.time + duration.value(365, 'd')
+          && o.paymentMethod in ['cod','gcash']
+          && after.lastOrderId == orderId && after.updatedAt == request.time
+          && after.items == {} && after.customProducts == {} && after.customizations == {}
+          && o.lines is list && o.lines.size() >= 1 && o.lines.size() <= 4
+          && o.lines.size() == cart.items.size() && validTotal(o, cart);
+      }
+      function changedOnly(fields) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+      }
+      function advance(fromStatus, toStatus) {
+        return resource.data.status == fromStatus && request.resource.data.status == toStatus;
+      }
+      function assignedRider() {
+        return isRider() && resource.data.riderId == request.auth.uid;
+      }
+      function validAssignment() {
+        let rider = get(/databases/$(database)/documents/users/$(request.resource.data.riderId)).data;
+        return rider.role == 'rider' && rider.name == request.resource.data.riderName;
+      }
+      function legacyAssignment() {
+        return resource.data.get('riderId', null) == null
+          && resource.data.status in ['ready','pickedUp']
+          && request.resource.data.status == resource.data.status;
+      }
+      // Require a new photo in the same commit as the final status change.
+      function completeDelivery() {
+        let proof = /databases/$(database)/documents/orders/$(orderId)/proof/delivery;
+        return advance('pickedUp','delivered')
+          && changedOnly(['status','updatedAt','hasDeliveryProof'])
+          && request.resource.data.hasDeliveryProof == true
+          && request.resource.data.updatedAt == request.time
+          && !exists(proof) && getAfter(proof).data.photo is bytes;
+      }
+      match /proof/delivery {
+        function canViewProof() {
+          let order = get(/databases/$(database)/documents/orders/$(orderId)).data;
+          return order.status == 'delivered' && order.hasDeliveryProof == true
+            && (isAdmin() || order.customerId == request.auth.uid
+              || (isRider() && order.riderId == request.auth.uid));
+        }
+        function validProof() {
+          let path = /databases/$(database)/documents/orders/$(orderId);
+          let order = get(path).data;
+          let photo = request.resource.data.photo;
+          return order.riderId == request.auth.uid && order.status == 'pickedUp'
+            && getAfter(path).data.status == 'delivered'
+            && request.resource.data.keys().hasOnly(['photo'])
+            && photo is bytes && photo.size() >= 256 && photo.size() <= 307200
+            && photo.toBase64()[0:4] in ['/9j/', '_9j_'];
+        }
+        allow get: if signedIn() && canViewProof();
+        allow create: if isRider() && validProof();
+      }
+      allow read: if isAdmin() || (signedIn() && resource.data.customerId == request.auth.uid)
+        || assignedRider();
+      allow create: if signedIn() && checkout();
+      allow update: if (isAdmin() && (
+          (advance('placed', 'preparing') && changedOnly(['status', 'updatedAt']))
+          || ((advance('preparing', 'ready') || legacyAssignment()) && validAssignment()
+            && changedOnly(['status','updatedAt','riderId','riderName']))))
+        || (assignedRider() && (
+          (changedOnly(['status','updatedAt'])
+            && (advance('ready','accepted') || advance('accepted','pickedUp')))
+          || completeDelivery()));
       allow delete: if isAdmin();
     }
   }

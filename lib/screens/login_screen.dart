@@ -7,17 +7,21 @@ import '../widgets/common_widgets.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
-    required this.error,
-    required this.onDemoSignIn,
+    required this.onReset,
     required this.onSignIn,
     required this.onCreateAccount,
     super.key,
   });
 
-  final String? error;
-  final ValueChanged<DemoAccount> onDemoSignIn;
-  final Future<void> Function(String email, String password) onSignIn;
-  final Future<void> Function(String name, String email, String password)
+  final Future<String> Function(String) onReset;
+  final Future<String?> Function(String email, String password) onSignIn;
+  final Future<void> Function(
+    String name,
+    String email,
+    String password,
+    String phone,
+    bool requestRider,
+  )
   onCreateAccount;
 
   @override
@@ -28,6 +32,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _email = TextEditingController();
   final _password = TextEditingController();
   bool _isSigningIn = false;
+  bool _hidden = true;
 
   @override
   void dispose() {
@@ -40,102 +45,116 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: floraCream,
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 430),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(22, 30, 22, 26),
-              child: Column(
-                children: [
-                  const SizedBox(height: 48),
-                  Image.asset(
-                    'assets/images/floraluxe_logo.jpg',
-                    width: 240,
-                    height: 140,
-                    fit: BoxFit.contain,
-                    filterQuality: FilterQuality.high,
-                    errorBuilder: (_, _, _) => const FlowerMark(size: 72),
-                  ),
-                  const SizedBox(height: 10),
-                  const Text(
-                    'Welcome back',
-                    style: TextStyle(
-                      color: floraInk,
-                      fontFamily: 'Georgia',
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 15),
-                  FloraInputField(
-                    controller: _email,
-                    label: 'Email',
-                    icon: Icons.mail_outline,
-                    keyboardType: TextInputType.emailAddress,
-                    textAlign: TextAlign.start,
-                  ),
-                  const SizedBox(height: 9),
-                  FloraInputField(
-                    controller: _password,
-                    label: 'Password',
-                    icon: Icons.lock_outline,
-                    obscureText: true,
-                    textAlign: TextAlign.start,
-                  ),
-                  if (widget.error != null) ...[
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        widget.error!,
-                        style: const TextStyle(color: floraRose),
-                      ),
-                    ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: Image.asset(
+              'assets/images/cover.jpg',
+              cacheWidth: 900,
+              fit: BoxFit.cover,
+              alignment: const Alignment(0, -.35),
+            ),
+          ),
+          const Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0, .28, .58, 1],
+                  colors: [
+                    Color(0x6621161D),
+                    Color(0xD921161D),
+                    floraCream,
+                    floraCream,
                   ],
-                  const SizedBox(height: 16),
-                  FloraActionButton(
-                    label: _isSigningIn ? 'Signing in...' : 'Log In',
-                    onPressed: _isSigningIn ? null : _signIn,
-                  ),
-                  const SizedBox(height: 9),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 45,
-                    child: FilledButton(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: floraRosePale,
-                        foregroundColor: floraInk,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(13),
-                        ),
-                      ),
-                      onPressed: _showRegistration,
-                      child: const Text(
-                        'Create Account',
-                        style: TextStyle(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _showForgotPassword,
-                    child: const Text(
-                      'Forgot password?',
-                      style: TextStyle(color: floraMuted),
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: _showDemoAccounts,
-                    child: const Text(
-                      'Demo accounts',
-                      style: TextStyle(color: floraMuted, fontSize: 12),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
-        ),
+          SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 430),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(22, 30, 22, 26),
+                  child: Column(
+                    children: [
+                      const Brand(),
+                      const SizedBox(height: 26),
+                      Text(
+                        'Welcome!',
+                        style: displayStyle.copyWith(fontSize: 34),
+                      ),
+                      const SizedBox(height: 7),
+                      const Text(
+                        'Sign in to your FloraLuxe account',
+                        style: TextStyle(color: floraMuted),
+                      ),
+                      const SizedBox(height: 24),
+                      FloraInputField(
+                        controller: _email,
+                        label: 'Email',
+                        icon: Icons.mail_outline,
+                        keyboardType: TextInputType.emailAddress,
+                        textAlign: TextAlign.start,
+                      ),
+                      const SizedBox(height: 9),
+                      FloraInputField(
+                        controller: _password,
+                        label: 'Password',
+                        icon: Icons.lock_outline,
+                        obscureText: _hidden,
+                        suffix: IconButton(
+                          onPressed: () => setState(() => _hidden = !_hidden),
+                          tooltip: _hidden ? 'Show password' : 'Hide password',
+                          icon: Icon(
+                            _hidden
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                          ),
+                        ),
+                        textAlign: TextAlign.start,
+                      ),
+                      const SizedBox(height: 16),
+                      FloraActionButton(
+                        label: _isSigningIn ? 'Signing in...' : 'Log In',
+                        onPressed: _isSigningIn ? null : _signIn,
+                      ),
+                      const SizedBox(height: 9),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 45,
+                        child: FilledButton(
+                          style: FilledButton.styleFrom(
+                            backgroundColor: floraRosePale,
+                            foregroundColor: floraInk,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(13),
+                            ),
+                          ),
+                          onPressed: _isSigningIn ? null : _showRegistration,
+                          child: const Text(
+                            'Create Account',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: _isSigningIn ? null : _showForgotPassword,
+                        child: const Text(
+                          'Forgot password?',
+                          style: TextStyle(color: floraMuted),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -143,75 +162,51 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _signIn() async {
     setState(() => _isSigningIn = true);
     try {
-      await widget.onSignIn(_email.text.trim(), _password.text);
+      final error = await widget.onSignIn(_email.text.trim(), _password.text);
+      if (mounted && error != null) {
+        await showFloraError(context, error);
+      }
     } finally {
       if (mounted) setState(() => _isSigningIn = false);
     }
   }
 
-  void _showDemoAccounts() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: floraPlumLight,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.all(18),
-              child: Text(
-                'Choose a demo account',
-                style: TextStyle(
-                  color: floraInk,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-            ...demoAccounts.map(
-              (account) => ListTile(
-                leading: const Icon(
-                  Icons.account_circle_outlined,
-                  color: floraRose,
-                ),
-                title: Text('${account.name} demo'),
-                subtitle: Text(account.email),
-                onTap: () {
-                  Navigator.pop(context);
-                  widget.onDemoSignIn(account);
-                },
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 4, 20, 18),
-              child: Text(
-                'Password for each account: flora123',
-                style: TextStyle(color: floraMuted),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  void _showForgotPassword() {
-    showDialog<void>(
+  Future<void> _showForgotPassword() async {
+    var email = _email.text.trim();
+    final send = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: floraPlumLight,
-        title: const Text('Password recovery'),
-        content: const Text(
-          'Password recovery will be available when account services are connected.',
+        title: const Text('Reset password'),
+        scrollable: true,
+        content: TextFormField(
+          initialValue: email,
+          keyboardType: TextInputType.emailAddress,
+          onChanged: (value) => email = value.trim(),
+          decoration: fieldDecoration('Email', Icons.mail_outline),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context),
-            child: const Text('OK'),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Send reset link'),
           ),
         ],
       ),
     );
+    if (!mounted || send != true) return;
+    setState(() => _isSigningIn = true);
+    try {
+      final result = await widget.onReset(email.toLowerCase());
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(result)));
+      }
+    } finally {
+      if (mounted) setState(() => _isSigningIn = false);
+    }
   }
 
   void _showRegistration() {
@@ -226,7 +221,13 @@ class _LoginScreenState extends State<LoginScreen> {
 class _RegistrationDialog extends StatefulWidget {
   const _RegistrationDialog({required this.onCreateAccount});
 
-  final Future<void> Function(String name, String email, String password)
+  final Future<void> Function(
+    String name,
+    String email,
+    String password,
+    String phone,
+    bool requestRider,
+  )
   onCreateAccount;
 
   @override
@@ -237,12 +238,17 @@ class _RegistrationDialogState extends State<_RegistrationDialog> {
   final _name = TextEditingController();
   final _email = TextEditingController();
   final _password = TextEditingController();
-  String? _error;
+  final _phone = TextEditingController();
+  final _confirm = TextEditingController();
+  bool _hidden = true;
   bool _isSubmitting = false;
+  bool _requestRider = false;
 
   @override
   void dispose() {
     _name.dispose();
+    _phone.dispose();
+    _confirm.dispose();
     _email.dispose();
     _password.dispose();
     super.dispose();
@@ -253,37 +259,76 @@ class _RegistrationDialogState extends State<_RegistrationDialog> {
     return AlertDialog(
       backgroundColor: floraPlumLight,
       title: const Text('Create Account'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          FloraInputField(
-            controller: _name,
-            label: 'Name',
-            icon: Icons.person_outline,
-          ),
-          const SizedBox(height: 10),
-          FloraInputField(
-            controller: _email,
-            label: 'Email',
-            icon: Icons.mail_outline,
-            keyboardType: TextInputType.emailAddress,
-          ),
-          const SizedBox(height: 10),
-          FloraInputField(
-            controller: _password,
-            label: 'Password',
-            icon: Icons.lock_outline,
-            obscureText: true,
-          ),
-          if (_error != null) ...[
-            const SizedBox(height: 8),
-            Text(_error!, style: const TextStyle(color: floraRose)),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+      constraints: const BoxConstraints(maxWidth: 460),
+      contentPadding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+      scrollable: true,
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            FloraInputField(
+              controller: _name,
+              label: 'Full name',
+              icon: Icons.person_outline,
+            ),
+            const SizedBox(height: 10),
+            FloraInputField(
+              controller: _email,
+              label: 'Email',
+              icon: Icons.mail_outline,
+              keyboardType: TextInputType.emailAddress,
+            ),
+            const SizedBox(height: 10),
+            FloraInputField(
+              controller: _phone,
+              label: 'Mobile number',
+              keyboardType: TextInputType.phone,
+              icon: Icons.phone_outlined,
+            ),
+            const SizedBox(height: 10),
+            FloraInputField(
+              controller: _password,
+              label: 'Password',
+              icon: Icons.lock_outline,
+              obscureText: _hidden,
+              suffix: IconButton(
+                tooltip: _hidden ? 'Show passwords' : 'Hide passwords',
+                onPressed: () => setState(() => _hidden = !_hidden),
+                icon: Icon(
+                  _hidden
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            FloraInputField(
+              controller: _confirm,
+              label: 'Confirm password',
+              obscureText: _hidden,
+              icon: Icons.lock_outline,
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _requestRider,
+              onChanged: _isSubmitting
+                  ? null
+                  : (value) => setState(() => _requestRider = value ?? false),
+              title: const Text('Request rider access'),
+              subtitle: _requestRider
+                  ? const Text(
+                      'You can shop while waiting for florist approval. Sign in again after approval to see deliveries.',
+                    )
+                  : null,
+            ),
           ],
-        ],
+        ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: _isSubmitting ? null : () => Navigator.pop(context),
           child: const Text('Cancel'),
         ),
         FilledButton(
@@ -293,31 +338,61 @@ class _RegistrationDialogState extends State<_RegistrationDialog> {
                   final name = _name.text.trim();
                   final email = _email.text.trim().toLowerCase();
                   final password = _password.text;
-                  if (name.isEmpty ||
-                      !email.contains('@') ||
-                      password.length < 6) {
-                    setState(
-                      () => _error = 'Enter your name, a valid email, and a password of 6+ characters.',
+                  final phone = normalizePhone(_phone.text);
+                  if (name.isEmpty || name.length > 60) {
+                    return showFloraError(
+                      context,
+                      'Enter your full name using up to 60 characters.',
                     );
-                    return;
+                  }
+                  if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(email)) {
+                    return showFloraError(
+                      context,
+                      'Enter a valid email address.',
+                    );
+                  }
+                  if (!validMobile(phone)) {
+                    return showFloraError(
+                      context,
+                      'Enter a Philippine mobile number, such as 09171234567.',
+                    );
+                  }
+                  if (password.length < 6) {
+                    return showFloraError(
+                      context,
+                      'Use at least 6 characters for your password.',
+                    );
+                  }
+                  if (password != _confirm.text) {
+                    return showFloraError(
+                      context,
+                      'The passwords do not match.',
+                    );
                   }
                   setState(() => _isSubmitting = true);
                   try {
-                    await widget.onCreateAccount(name, email, password);
+                    await widget.onCreateAccount(
+                      name,
+                      email,
+                      password,
+                      phone,
+                      _requestRider,
+                    );
                     if (context.mounted) Navigator.pop(context);
                   } on FirebaseAuthException catch (error) {
-                    if (mounted) setState(() => _error = _authError(error));
-                  } on FirebaseException catch (error) {
-                    if (mounted) {
-                      setState(
-                        () => _error =
-                            error.message ??
-                            'Firebase request failed (${error.code}).',
-                      );
+                    if (context.mounted) {
+                      await showFloraError(context, _authError(error));
                     }
                   } on StateError catch (error) {
-                    if (mounted) {
-                      setState(() => _error = error.message.toString());
+                    if (context.mounted) {
+                      await showFloraError(context, error.message);
+                    }
+                  } catch (_) {
+                    if (context.mounted) {
+                      await showFloraError(
+                        context,
+                        'Could not finish registration. Check your connection and try again.',
+                      );
                     }
                   } finally {
                     if (mounted) setState(() => _isSubmitting = false);

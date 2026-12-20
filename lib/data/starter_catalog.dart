@@ -8,6 +8,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: 'Twelve long-stem red roses with fresh greenery, wrapped in kraft paper.',
     price: 1399,
     stock: 12,
+    photoAsset: 'red',
   ),
   FlowerProduct(
     id: 'starter-blush-pink-roses',
@@ -17,6 +18,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
         'A dozen soft pink roses with eucalyptus and a blush satin ribbon.',
     price: 1299,
     stock: 10,
+    photoAsset: 'blush',
   ),
   FlowerProduct(
     id: 'starter-sunshine-sunflowers',
@@ -25,6 +27,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: 'Six bright sunflowers finished with seasonal greenery and a cheerful wrap.',
     price: 899,
     stock: 8,
+    photoAsset: 'sunflowers',
   ),
   FlowerProduct(
     id: 'starter-pastel-garden-mix',
@@ -33,6 +36,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: 'A hand-tied mix of pastel blooms, seasonal fillers, and fresh foliage.',
     price: 1599,
     stock: 7,
+    photoAsset: 'pastel',
   ),
   FlowerProduct(
     id: 'starter-white-lily-elegance',
@@ -41,6 +45,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: 'Six fragrant white lilies arranged with greens in a clean, elegant wrap.',
     price: 1699,
     stock: 5,
+    photoAsset: 'lilies',
   ),
   FlowerProduct(
     id: 'starter-tulip-love',
@@ -50,6 +55,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
         'Ten fresh tulips in coordinated seasonal colors, wrapped for gifting.',
     price: 1899,
     stock: 6,
+    photoAsset: 'tulips',
   ),
   FlowerProduct(
     id: 'starter-orchid-elegance',
@@ -58,6 +64,7 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: 'A graceful orchid arrangement with decorative foliage in a keepsake pot.',
     price: 2199,
     stock: 4,
+    photoAsset: 'orchids',
   ),
   FlowerProduct(
     id: 'starter-rose-babys-breath',
@@ -66,5 +73,35 @@ final List<FlowerProduct> starterCatalog = List.unmodifiable([
     description: "Six red roses paired with delicate baby's breath in a petite hand-tied bouquet.",
     price: 799,
     stock: 10,
+    photoAsset: 'mini',
+  ),
+  FlowerProduct(
+    id: 'starter-custom-romance',
+    name: 'Romance Bouquet',
+    category: 'Mixed Bouquets',
+    description: 'A romantic layered bouquet with roses, peonies, fillers and satin ribbon.',
+    price: 1799,
+    stock: 8,
+    photoAsset: 'custom',
+  ),
+  FlowerProduct(
+    id: 'starter-luxury-pastel',
+    name: 'Luxury Pastel Bouquet',
+    category: 'Mixed Bouquets',
+    description:
+        'Premium pastel flowers arranged by hand for celebrations and gifts.',
+    price: 2499,
+    stock: 5,
+    photoAsset: 'pastel',
+  ),
+  FlowerProduct(
+    id: 'starter-orchid-ceremony',
+    name: 'Ceremony Orchid Vase',
+    category: 'Orchids',
+    description:
+        'Elegant orchid stems in a presentation vase with decorative greenery.',
+    price: 1999,
+    stock: 6,
+    photoAsset: 'orchids',
   ),
 ]);

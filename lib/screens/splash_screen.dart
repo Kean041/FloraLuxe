@@ -5,7 +5,6 @@ import '../widgets/common_widgets.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({required this.onGetStarted, super.key});
-
   final VoidCallback onGetStarted;
 
   @override
@@ -14,23 +13,19 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _entrance;
-  late final Animation<double> _opacity;
-  late final Animation<double> _scale;
+  late final _entrance = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1250),
+  );
 
   @override
-  void initState() {
-    super.initState();
-    _entrance = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
-    _opacity = CurvedAnimation(parent: _entrance, curve: Curves.easeOut);
-    _scale = Tween<double>(
-      begin: .82,
-      end: 1,
-    ).animate(CurvedAnimation(parent: _entrance, curve: Curves.easeOutBack));
-    _entrance.forward();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _entrance.value = 1;
+    } else if (_entrance.isDismissed && !_entrance.isAnimating) {
+      _entrance.forward();
+    }
   }
 
   @override
@@ -39,68 +34,152 @@ class _SplashScreenState extends State<SplashScreen>
     super.dispose();
   }
 
+  Animation<double> _phase(double start, double end) => _entrance.drive(
+    CurveTween(curve: Interval(start, end, curve: Curves.easeOutCubic)),
+  );
+
+  Widget _reveal(double start, Widget child) {
+    final progress = _phase(start, start + .45);
+    return FadeTransition(
+      opacity: progress,
+      child: SlideTransition(
+        position: Tween(
+          begin: const Offset(0, .20),
+          end: Offset.zero,
+        ).animate(progress),
+        child: child,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: floraCream,
-      body: SafeArea(
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Column(
+    final wide = MediaQuery.sizeOf(context).width >= 760;
+    final bloom = _phase(0, .55);
+    final introduction = SafeArea(
+      child: SingleChildScrollView(
+        padding: EdgeInsets.fromLTRB(26, 24, 26, wide ? 24 : 18),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 390),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  const Spacer(),
-                  FadeTransition(
-                    opacity: _opacity,
+                  RotationTransition(
+                    turns: Tween(begin: -.12, end: 0.0).animate(bloom),
                     child: ScaleTransition(
-                      scale: _scale,
+                      scale: Tween(begin: .45, end: 1.0).animate(bloom),
                       child: Image.asset(
-                        'assets/images/floraluxe_logo.jpg',
-                        width: 250,
-                        height: 150,
-                        fit: BoxFit.contain,
-                        filterQuality: FilterQuality.high,
-                        errorBuilder: (_, _, _) => const FlowerMark(size: 90),
+                        'assets/images/floraluxe_flower.png',
+                        height: 36,
+                        width: 36,
+                        excludeFromSemantics: true,
                       ),
                     ),
                   ),
-                  const SizedBox(height: 8),
-                  FadeTransition(
-                    opacity: _opacity,
-                    child: const Text(
-                      'Flowers, made personal.',
-                      style: TextStyle(color: floraMuted, fontSize: 14),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  SlideTransition(
-                    position:
-                        Tween<Offset>(
-                          begin: const Offset(0, .12),
-                          end: Offset.zero,
-                        ).animate(
-                          CurvedAnimation(
-                            parent: _entrance,
-                            curve: Curves.easeOutCubic,
-                          ),
-                        ),
-                    child: FadeTransition(
-                      opacity: _opacity,
-                      child: FloraActionButton(
-                        label: 'Get Started',
-                        onPressed: widget.onGetStarted,
+                  const SizedBox(width: 10),
+                  _reveal(
+                    .04,
+                    Text(
+                      'FloraLuxe',
+                      style: displayStyle.copyWith(
+                        fontSize: 26,
+                        color: floraRose,
                       ),
                     ),
                   ),
-                  const Spacer(),
                 ],
               ),
-            ),
+              const SizedBox(height: 18),
+              _reveal(
+                .15,
+                Text(
+                  'Flowers, made\npersonal.',
+                  style: displayStyle.copyWith(
+                    fontSize: wide ? 58 : 46,
+                    height: 1.04,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              _reveal(
+                .29,
+                const Text(
+                  'Choose a bouquet or design your own, then schedule delivery in Davao City.',
+                  style: TextStyle(
+                    color: floraMuted,
+                    height: 1.5,
+                    fontSize: 16,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 26),
+              _reveal(
+                .42,
+                FloraActionButton(
+                  label: 'Get Started',
+                  onPressed: widget.onGetStarted,
+                ),
+              ),
+            ],
           ),
         ),
       ),
+    );
+    final cover = ClipRect(
+      child: FadeTransition(
+        opacity: _phase(0, .64),
+        child: ScaleTransition(
+          scale: Tween(begin: 1.09, end: 1.0).animate(_phase(0, 1)),
+          child: Image.asset(
+            'assets/images/cover.jpg',
+            cacheWidth: 900,
+            fit: BoxFit.cover,
+            alignment: Alignment.topCenter,
+            excludeFromSemantics: true,
+          ),
+        ),
+      ),
+    );
+    return Scaffold(
+      body: wide
+          ? Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(child: cover),
+                Expanded(child: Center(child: introduction)),
+              ],
+            )
+          : Stack(
+              fit: StackFit.expand,
+              children: [
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: FractionallySizedBox(
+                    heightFactor: .72,
+                    widthFactor: 1,
+                    child: cover,
+                  ),
+                ),
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: [.17, .48, .71],
+                      colors: [
+                        Colors.transparent,
+                        Color(0xA321161D),
+                        floraPlum,
+                      ],
+                    ),
+                  ),
+                ),
+                Align(alignment: Alignment.bottomCenter, child: introduction),
+              ],
+            ),
     );
   }
 }

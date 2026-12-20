@@ -1,3 +1,6 @@
+import 'package:flutter/foundation.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
 import 'package:flutter/material.dart';
 
 import '../app_theme.dart';
@@ -12,7 +15,7 @@ class OrderCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final statusColor = order.status == OrderStatus.delivered
-        ? const Color(0xFF468568)
+        ? floraSage
         : floraRose;
     return Container(
       padding: const EdgeInsets.all(16),
@@ -28,7 +31,7 @@ class OrderCard extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  order.id,
+                  '#${order.id}',
                   style: const TextStyle(
                     color: floraInk,
                     fontWeight: FontWeight.w700,
@@ -53,37 +56,87 @@ class OrderCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          Text(
-            order.lines
-                .map((line) => '${line.product.name} x ${line.quantity}')
-                .join(', '),
-            style: const TextStyle(color: floraMuted),
+          LinearProgressIndicator(
+            value: (order.status.index + 1) / OrderStatus.values.length,
+            backgroundColor: floraBorder,
+            color: statusColor,
+            borderRadius: BorderRadius.circular(8),
           ),
-          const SizedBox(height: 5),
-          Text(
-            order.address,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: floraMuted, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 16),
           Row(
             children: [
+              const Icon(Icons.schedule_outlined, color: floraRose, size: 18),
+              const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Customer: ${order.customer}',
-                  style: const TextStyle(fontSize: 12, color: floraMuted),
-                ),
-              ),
-              Text(
-                formatMoney(order.total),
-                style: const TextStyle(
-                  color: floraRose,
-                  fontWeight: FontWeight.w700,
+                  '${MaterialLocalizations.of(context).formatMediumDate(order.deliveryAt)} · ${TimeOfDay.fromDateTime(order.deliveryAt).format(context)}',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          SelectableText(
+            order.address,
+            style: const TextStyle(color: floraMuted, height: 1.45),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Ordered by ${order.customer}',
+            style: const TextStyle(color: floraMuted),
+          ),
+          if (order.riderName != null)
+            Text(
+              'Rider · ${order.riderName}',
+              style: const TextStyle(color: floraMuted),
+            ),
+          const Divider(height: 26),
+          for (final line in order.lines) ...[
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    line.product.name,
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Text(
+                  '× ${line.quantity}',
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ],
+            ),
+            if (line.product.id.startsWith('custom_'))
+              Text(
+                line.product.description,
+                style: const TextStyle(color: floraMuted, height: 1.5),
+              ),
+            const SizedBox(height: 6),
+          ],
+          if (order.paymentReference case final reference?)
+            SelectableText(
+              'FloraLuxe reference · $reference',
+              style: const TextStyle(color: floraMuted),
+            ),
+          TotalRow(
+            label: order.paymentMethod.label,
+            amount: order.total,
+            bold: true,
+          ),
+          if (order.status == OrderStatus.delivered &&
+              order.loadDeliveryProof != null) ...[
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              icon: const Icon(Icons.photo_outlined),
+              label: const Text('View proof of delivery'),
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => _DeliveryPhotoViewer(order: order),
+              ),
+            ),
+          ],
           if (action != null) ...[
             const SizedBox(height: 12),
             Align(alignment: Alignment.centerRight, child: action),
@@ -94,66 +147,170 @@ class OrderCard extends StatelessWidget {
   }
 }
 
-class CartItem extends StatelessWidget {
-  const CartItem({
-    required this.line,
-    required this.onDecrease,
-    required this.onIncrease,
-    super.key,
-  });
+class _DeliveryPhotoViewer extends StatefulWidget {
+  const _DeliveryPhotoViewer({required this.order});
+  final FloraOrder order;
 
-  final CartLine line;
-  final VoidCallback onDecrease;
-  final VoidCallback onIncrease;
+  @override
+  State<_DeliveryPhotoViewer> createState() => _DeliveryPhotoViewerState();
+}
+
+class _DeliveryPhotoViewerState extends State<_DeliveryPhotoViewer> {
+  late Future<Uint8List> _photo = widget.order.loadDeliveryProof!();
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 15),
-      child: Row(
-        children: [
-          Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              color: floraRosePale,
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: const Icon(Icons.local_florist, color: floraRose),
-          ),
-          const SizedBox(width: 13),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  line.product.name,
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+    final order = widget.order;
+    final delivered = order.deliveredAt?.toLocal();
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          leading: const CloseButton(),
+          title: const Text('Proof of delivery'),
+        ),
+        body: SafeArea(
+          child: Column(
+            children: [
+              Expanded(
+                child: FutureBuilder<Uint8List>(
+                  future: _photo,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Text('Could not load the delivery photo.'),
+                            TextButton.icon(
+                              icon: const Icon(Icons.refresh),
+                              label: const Text('Try again'),
+                              onPressed: () => setState(() {
+                                _photo = order.loadDeliveryProof!();
+                              }),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
+                    if (!snapshot.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
+                    return InteractiveViewer(
+                      child: Image.memory(
+                        snapshot.requireData,
+                        width: double.infinity,
+                        height: double.infinity,
+                        fit: BoxFit.contain,
+                        semanticLabel: 'Delivery photo for #${order.id}',
+                        errorBuilder: (_, _, _) => const Center(
+                          child: Text('The photo is unreadable.'),
+                        ),
+                      ),
+                    );
+                  },
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  formatMoney(line.product.price),
-                  style: const TextStyle(color: floraMuted),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  children: [
+                    Text(
+                      ['#${order.id}', ?order.riderName].join(' · '),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (delivered != null)
+                      Text(
+                        'Delivered ${MaterialLocalizations.of(context).formatShortDate(delivered)} · ${TimeOfDay.fromDateTime(delivered).format(context)}',
+                        style: const TextStyle(color: floraMuted),
+                        textAlign: TextAlign.center,
+                      ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-          IconButton(
-            onPressed: onDecrease,
-            icon: const Icon(Icons.remove_circle_outline),
-          ),
-          Text(
-            '${line.quantity}',
-            style: const TextStyle(fontWeight: FontWeight.w700),
-          ),
-          IconButton(
-            onPressed: line.quantity < line.product.stock ? onIncrease : null,
-            icon: const Icon(Icons.add_circle_outline),
-          ),
-        ],
+        ),
       ),
     );
   }
+}
+
+class Brand extends StatelessWidget {
+  const Brand({this.height = 150, super.key});
+
+  final double height;
+
+  @override
+  Widget build(BuildContext context) => Image.asset(
+    'assets/images/floraluxe_logo_transparent.png',
+    cacheWidth: 512,
+    height: height,
+    fit: BoxFit.contain,
+  );
+}
+
+class BouquetImage extends StatelessWidget {
+  const BouquetImage(this.product, {super.key});
+  final FlowerProduct product;
+  @override
+  Widget build(BuildContext context) {
+    final name = product.name.toLowerCase();
+    final asset = switch (product.category.toLowerCase()) {
+      'roses' when name.contains('pink') => 'blush',
+      'roses' when name.contains('breath') => 'mini',
+      'roses' => 'red',
+      'sunflowers' => 'sunflowers',
+      'lilies' => 'lilies',
+      'tulips' => 'tulips',
+      'orchids' => 'orchids',
+      'custom' => 'custom',
+      _ => 'pastel',
+    };
+    final photo = product.photo;
+    if (photo != null) {
+      return Image.memory(
+        photo,
+        cacheWidth: 500,
+        fit: BoxFit.cover,
+        excludeFromSemantics: true,
+        errorBuilder: (_, _, _) => Image.asset(
+          'assets/images/$asset.jpg',
+          cacheWidth: 500,
+          fit: BoxFit.cover,
+        ),
+      );
+    }
+    if (product.photoAsset != null) {
+      return Image.asset(
+        'assets/images/${product.photoAsset}.jpg',
+        fit: BoxFit.cover,
+        cacheWidth: 500,
+        excludeFromSemantics: true,
+      );
+    }
+    return Image.asset(
+      'assets/images/$asset.jpg',
+      cacheWidth: 500,
+      fit: BoxFit.cover,
+      excludeFromSemantics: true,
+    );
+  }
+}
+
+class ShopFrame extends StatelessWidget {
+  const ShopFrame({required this.child, this.maxWidth = 760, super.key});
+  final Widget child;
+  final double maxWidth;
+  @override
+  Widget build(BuildContext context) => Center(
+    child: ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: child,
+    ),
+  );
 }
 
 class TotalRow extends StatelessWidget {
@@ -187,108 +344,6 @@ class TotalRow extends StatelessWidget {
   }
 }
 
-class MetricCard extends StatelessWidget {
-  const MetricCard({
-    required this.label,
-    required this.value,
-    required this.icon,
-    super.key,
-  });
-
-  final String label;
-  final String value;
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: floraPlumLight,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: floraBorder),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, color: floraRose, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  value,
-                  textAlign: TextAlign.end,
-                  style: const TextStyle(
-                    color: floraRose,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  label,
-                  textAlign: TextAlign.end,
-                  style: const TextStyle(color: floraMuted, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class RoleHeader extends StatelessWidget {
-  const RoleHeader({required this.title, super.key});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) =>
-      Text(title, style: Theme.of(context).textTheme.headlineSmall);
-}
-
-class QuickActionTile extends StatelessWidget {
-  const QuickActionTile({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    this.onTap,
-    super.key,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      color: floraPlumLight,
-      margin: const EdgeInsets.only(bottom: 9),
-      child: ListTile(
-        leading: CircleAvatar(
-          backgroundColor: floraRosePale,
-          child: Icon(icon, color: floraRose, size: 20),
-        ),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          subtitle,
-          style: const TextStyle(color: floraMuted, fontSize: 12),
-        ),
-        trailing: onTap == null
-            ? null
-            : const Icon(Icons.chevron_right, color: floraMuted),
-        onTap: onTap,
-      ),
-    );
-  }
-}
-
 class EmptyState extends StatelessWidget {
   const EmptyState({
     required this.icon,
@@ -306,8 +361,8 @@ class EmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(30),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -343,65 +398,6 @@ class EmptyState extends StatelessWidget {
   }
 }
 
-class DemoAccountTile extends StatelessWidget {
-  const DemoAccountTile({
-    required this.account,
-    required this.onTap,
-    super.key,
-  });
-
-  final DemoAccount account;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = switch (account.role) {
-      AccountRole.admin => Icons.storefront_outlined,
-      AccountRole.customer => Icons.person_outline,
-      AccountRole.rider => Icons.delivery_dining_outlined,
-    };
-    return Material(
-      color: floraPlumLight,
-      borderRadius: BorderRadius.circular(15),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(15),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-          child: Row(
-            children: [
-              CircleAvatar(
-                backgroundColor: floraRosePale,
-                child: Icon(icon, color: floraRose, size: 20),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${account.name} demo',
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: floraInk,
-                      ),
-                    ),
-                    Text(
-                      account.email,
-                      style: const TextStyle(color: floraMuted, fontSize: 12),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(Icons.arrow_forward_ios, size: 14, color: floraMuted),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class FloraInputField extends StatelessWidget {
   const FloraInputField({
     this.controller,
@@ -412,6 +408,8 @@ class FloraInputField extends StatelessWidget {
     this.maxLines = 1,
     this.onChanged,
     this.prefix,
+    this.maxLength,
+    this.suffix,
     this.textAlign = TextAlign.start,
     super.key,
   });
@@ -424,6 +422,8 @@ class FloraInputField extends StatelessWidget {
   final int maxLines;
   final ValueChanged<String>? onChanged;
   final Widget? prefix;
+  final Widget? suffix;
+  final int? maxLength;
   final TextAlign textAlign;
 
   @override
@@ -434,64 +434,96 @@ class FloraInputField extends StatelessWidget {
       obscureText: obscureText,
       maxLines: obscureText ? 1 : maxLines,
       textAlign: textAlign,
-      textAlignVertical: TextAlignVertical.center,
+      textAlignVertical: maxLines > 1 && textAlign != TextAlign.center
+          ? TextAlignVertical.top
+          : TextAlignVertical.center,
       onChanged: onChanged,
-      decoration: fieldDecoration(label, icon, prefix: prefix),
+      maxLength: maxLength,
+      decoration: fieldDecoration(label, icon, prefix: prefix).copyWith(
+        suffixIcon: suffix,
+        suffixIconConstraints: textAlign == TextAlign.center
+            ? const BoxConstraints(minWidth: 42)
+            : null,
+      ),
     );
   }
 }
 
-class FloraActionButton extends StatefulWidget {
+class FloraPressScale extends StatefulWidget {
+  const FloraPressScale({required this.child, this.enabled = true, super.key});
+
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<FloraPressScale> createState() => _FloraPressScaleState();
+}
+
+class _FloraPressScaleState extends State<FloraPressScale> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (!mounted || !widget.enabled) return;
+    setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) {
+      if (widget.enabled) setState(() => _hovered = true);
+    },
+    onExit: (_) {
+      if (mounted) {
+        setState(() {
+          _hovered = false;
+          _pressed = false;
+        });
+      }
+    },
+    child: Listener(
+      onPointerDown: (_) => _setPressed(true),
+      onPointerUp: (_) => _setPressed(false),
+      onPointerCancel: (_) => _setPressed(false),
+      child: AnimatedScale(
+        scale: !widget.enabled
+            ? 1
+            : _pressed
+            ? .965
+            : _hovered
+            ? 1.012
+            : 1,
+        duration: const Duration(milliseconds: 150),
+        curve: Curves.easeOutCubic,
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
+class FloraActionButton extends StatelessWidget {
   const FloraActionButton({
     required this.label,
     required this.onPressed,
     super.key,
   });
-
   final String label;
   final VoidCallback? onPressed;
-
   @override
-  State<FloraActionButton> createState() => FloraActionButtonState();
-}
-
-class FloraActionButtonState extends State<FloraActionButton> {
-  bool _pressed = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onPressed != null;
-    return AnimatedScale(
-      scale: _pressed ? .975 : 1,
-      duration: const Duration(milliseconds: 110),
-      curve: Curves.easeOut,
-      child: Material(
-        color: enabled ? floraRose : const Color(0xFF6D555F),
-        borderRadius: BorderRadius.circular(16),
-        child: InkWell(
-          onTap: widget.onPressed,
-          onTapDown: enabled ? (_) => setState(() => _pressed = true) : null,
-          onTapUp: enabled ? (_) => setState(() => _pressed = false) : null,
-          onTapCancel: enabled ? () => setState(() => _pressed = false) : null,
-          borderRadius: BorderRadius.circular(16),
-          child: SizedBox(
-            width: double.infinity,
-            height: 52,
-            child: Center(
-              child: Text(
-                widget.label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                  fontSize: 15,
-                ),
-              ),
-            ),
-          ),
+  Widget build(BuildContext context) => FloraPressScale(
+    enabled: onPressed != null,
+    child: SizedBox(
+      width: double.infinity,
+      child: FilledButton(
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          minimumSize: const Size(0, 54),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         ),
+        child: Text(label, textAlign: TextAlign.center),
       ),
-    );
-  }
+    ),
+  );
 }
 
 class FlowerMark extends StatelessWidget {
@@ -500,94 +532,358 @@ class FlowerMark extends StatelessWidget {
   final double size;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: const LinearGradient(
-          colors: [Color(0xFFF9E8ED), Color(0xFFEBC4D1)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: floraRose.withValues(alpha: .12),
-            blurRadius: 18,
-            offset: const Offset(0, 7),
-          ),
-        ],
-      ),
-      child: Icon(
-        Icons.local_florist_rounded,
-        color: floraRose,
-        size: size * .58,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SizedBox(
+    width: size,
+    height: size,
+    child: Image.asset(
+      'assets/images/floraluxe_logo_transparent.png',
+      fit: BoxFit.contain,
+    ),
+  );
 }
 
-class FlowerArt extends StatelessWidget {
-  const FlowerArt({super.key});
+Uint8List _avatarBytes(Uint8List bytes) {
+  final input = img.decodeImage(bytes, frame: 0);
+  if (input == null) throw const FormatException();
+  final photo = img.copyResizeCropSquare(img.bakeOrientation(input), size: 320);
+  photo.exif.clear();
+  final jpeg = img.encodeJpg(photo, quality: 82);
+  if (jpeg.length > 200000) throw const FormatException();
+  return jpeg;
+}
+
+class ProfileDialog extends StatefulWidget {
+  const ProfileDialog({
+    super.key,
+    this.rider = false,
+    required this.name,
+    required this.email,
+    required this.details,
+    required this.onSave,
+  });
+
+  final bool rider;
+  final String name, email;
+  final ProfileDetails details;
+  final SaveProfile onSave;
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xFFF7E4E8), Color(0xFFE7CBD4), Color(0xFFC9A4B5)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-      ),
-      child: const Center(child: FlowerMark(size: 78)),
-    );
+  State<ProfileDialog> createState() => ProfileDialogState();
+}
+
+class ProfileDialogState extends State<ProfileDialog> {
+  late final TextEditingController _name;
+  final TextEditingController _phone = TextEditingController();
+  bool _notifications = true;
+  Uint8List? _photo;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _name = TextEditingController(text: widget.name);
+    _phone.text = widget.details.phone;
+    _photo = widget.details.photo;
+    _notifications = widget.details.notifications;
   }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _phone.dispose();
+    super.dispose();
+  }
+
+  Future<void> _pickPhoto() async {
+    setState(() => _busy = true);
+    try {
+      final file = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 800,
+        maxHeight: 800,
+      );
+      if (file == null) return;
+      final photo = await compute(_avatarBytes, await file.readAsBytes());
+      if (mounted) setState(() => _photo = photo);
+    } catch (_) {
+      if (mounted) {
+        await showFloraError(
+          context,
+          'Could not open this photo. Check gallery access or choose another image.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
+    title: const Text('My Profile'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            CircleAvatar(
+              radius: 44,
+              backgroundColor: floraRosePale,
+              backgroundImage: _photo == null ? null : MemoryImage(_photo!),
+              child: _photo == null
+                  ? const Icon(Icons.person_outline, size: 42, color: floraRose)
+                  : null,
+            ),
+            Positioned(
+              right: -4,
+              bottom: -4,
+              child: IconButton.filled(
+                tooltip: 'Add or update photo',
+                onPressed: _busy ? null : _pickPhoto,
+                icon: const Icon(Icons.camera_alt_outlined, size: 18),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        FloraInputField(
+          controller: _name,
+          label: 'Display name',
+          icon: Icons.person_outline,
+          maxLength: 60,
+        ),
+        const SizedBox(height: 10),
+        TextFormField(
+          initialValue: widget.email,
+          enabled: false,
+          decoration: fieldDecoration('Email address', Icons.mail_outline),
+        ),
+        const SizedBox(height: 10),
+
+        FloraInputField(
+          controller: _phone,
+          label: 'Phone number',
+          icon: Icons.phone_outlined,
+          keyboardType: TextInputType.phone,
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          activeThumbColor: floraRose,
+          title: Text(
+            widget.rider ? 'Delivery notifications' : 'Order notifications',
+            style: const TextStyle(color: floraInk),
+          ),
+          subtitle: Text(
+            widget.rider
+                ? 'Receive updates for assigned deliveries'
+                : 'Receive updates for orders and delivery',
+            style: const TextStyle(color: floraMuted),
+          ),
+          value: _notifications,
+          onChanged: _busy
+              ? null
+              : (value) => setState(() => _notifications = value),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: _busy ? null : () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: _busy
+            ? null
+            : () async {
+                final phone = normalizePhone(_phone.text);
+                if (_name.text.trim().isEmpty) {
+                  return showFloraError(context, 'Enter a display name.');
+                }
+                if (phone.isNotEmpty && !validMobile(phone)) {
+                  return showFloraError(
+                    context,
+                    'Enter a valid Philippine mobile number.',
+                  );
+                }
+                setState(() => _busy = true);
+                try {
+                  await widget.onSave(
+                    _name.text.trim(),
+                    ProfileDetails(
+                      phone: phone,
+                      photo: _photo,
+                      notifications: _notifications,
+                    ),
+                  );
+                  if (context.mounted) Navigator.pop(context);
+                } catch (_) {
+                  if (context.mounted) {
+                    setState(() => _busy = false);
+                    await showFloraError(
+                      context,
+                      'Could not save your profile. Try again.',
+                    );
+                  }
+                }
+              },
+        child: _busy
+            ? const SizedBox(
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Text('Save profile'),
+      ),
+    ],
+  );
 }
 
 class ProfilePage extends StatelessWidget {
-  const ProfilePage({required this.name, required this.onSignOut, super.key});
+  const ProfilePage({
+    required this.name,
+    required this.email,
+    required this.details,
+    required this.onSave,
+    required this.onSignOut,
+    super.key,
+  });
 
   final String name;
+  final String email;
+  final ProfileDetails details;
+  final SaveProfile onSave;
   final VoidCallback onSignOut;
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(22),
-      children: [
-        const SizedBox(height: 14),
-        const Center(child: FlowerMark(size: 84)),
-        const SizedBox(height: 12),
-        Center(
-          child: Text(name, style: Theme.of(context).textTheme.headlineSmall),
-        ),
-        const Center(
-          child: Text(
-            'FloraLuxe demo account',
-            style: TextStyle(color: floraMuted),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const SizedBox(height: 14),
+          Center(
+            child: CircleAvatar(
+              backgroundImage: details.photo == null
+                  ? null
+                  : MemoryImage(details.photo!),
+              radius: 48,
+              backgroundColor: floraRosePale,
+              child: details.photo != null
+                  ? null
+                  : const Icon(
+                      Icons.delivery_dining,
+                      size: 46,
+                      color: floraRose,
+                    ),
+            ),
           ),
-        ),
-        const SizedBox(height: 28),
-        const QuickActionTile(
-          icon: Icons.location_on_outlined,
-          title: 'Delivery address',
-          subtitle: 'Added during checkout',
-        ),
-        const QuickActionTile(
-          icon: Icons.support_agent_outlined,
-          title: 'Help & support',
-          subtitle: 'Local demo preview',
-        ),
-        const SizedBox(height: 18),
-        OutlinedButton.icon(
-          onPressed: () => confirmSignOut(context, onSignOut),
-          icon: const Icon(Icons.logout),
-          label: const Text('Sign out'),
-          style: OutlinedButton.styleFrom(
-            foregroundColor: floraInk,
-            padding: const EdgeInsets.symmetric(vertical: 14),
+          const SizedBox(height: 12),
+          Center(
+            child: Text(name, style: Theme.of(context).textTheme.headlineSmall),
+          ),
+          const Center(
+            child: Text(
+              'FloraLuxe delivery rider',
+              style: TextStyle(color: floraMuted),
+            ),
+          ),
+          const SizedBox(height: 24),
+          Card(
+            color: floraPlumLight,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _ProfileInfoRow(
+                    icon: Icons.person_outline,
+                    label: 'Display name',
+                    value: name,
+                  ),
+                  const Divider(height: 24),
+                  _ProfileInfoRow(
+                    icon: Icons.mail_outline,
+                    label: 'Email address',
+                    value: email,
+                  ),
+                  const Divider(height: 24),
+                  const _ProfileInfoRow(
+                    icon: Icons.badge_outlined,
+                    label: 'Account role',
+                    value: 'Rider',
+                  ),
+                  const Divider(height: 24),
+                  _ProfileInfoRow(
+                    icon: Icons.phone_outlined,
+                    label: 'Phone number',
+                    value: details.phone.isEmpty ? 'Not set' : details.phone,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          FilledButton.icon(
+            onPressed: () => showDialog<void>(
+              context: context,
+              builder: (_) => ProfileDialog(
+                rider: true,
+                name: name,
+                email: email,
+                details: details,
+                onSave: onSave,
+              ),
+            ),
+            icon: const Icon(Icons.edit_outlined),
+            label: const Text('Edit profile'),
+          ),
+          const SizedBox(height: 18),
+          OutlinedButton.icon(
+            onPressed: () => confirmSignOut(context, onSignOut),
+            icon: const Icon(Icons.logout),
+            label: const Text('Sign out'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: floraInk,
+              padding: const EdgeInsets.symmetric(vertical: 14),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileInfoRow extends StatelessWidget {
+  const _ProfileInfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  final IconData icon;
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 20, color: floraRose),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(color: floraMuted, fontSize: 12),
+              ),
+              const SizedBox(height: 3),
+              Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+            ],
           ),
         ),
       ],
@@ -626,7 +922,7 @@ Future<void> confirmSignOut(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Sign out?'),
-      content: const Text('You can sign back in to any demo account.'),
+      content: const Text('You can sign back in at any time.'),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -642,4 +938,67 @@ Future<void> confirmSignOut(
   if (confirm == true) onSignOut();
 }
 
-String formatMoney(double amount) => '₱${amount.toStringAsFixed(0)}';
+String formatMoney(double amount) {
+  final parts = amount.toStringAsFixed(2).split('.');
+  final pesos = parts.first.replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+$)'),
+    (m) => '${m[1]},',
+  );
+  return '₱$pesos${parts.last == '00' ? '' : '.${parts.last}'}';
+}
+
+class FloraNavIcon extends StatelessWidget {
+  const FloraNavIcon(this.symbol, {super.key});
+  final String symbol;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Text(
+      symbol,
+      textScaler: TextScaler.noScaling,
+      style: const TextStyle(
+        fontSize: 23,
+        height: 1.2,
+        fontFamilyFallback: [
+          'Segoe UI Emoji',
+          'Apple Color Emoji',
+          'Noto Color Emoji',
+        ],
+      ),
+    ),
+  );
+}
+
+Future<void> showFloraError(BuildContext context, String message) {
+  FocusScope.of(context).unfocus();
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    transitionDuration: const Duration(milliseconds: 220),
+    transitionBuilder: (_, animation, _, child) => FadeTransition(
+      opacity: animation,
+      child: ScaleTransition(
+        scale: Tween(begin: .92, end: 1.0).animate(
+          CurvedAnimation(parent: animation, curve: Curves.easeOutBack),
+        ),
+        child: child,
+      ),
+    ),
+    pageBuilder: (context, _, _) => SafeArea(
+      child: AlertDialog(
+        constraints: const BoxConstraints(maxWidth: 340),
+        scrollable: true,
+        icon: const Icon(Icons.error_outline, color: floraRose),
+        content: Text(message, textAlign: TextAlign.center),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    ),
+  );
+}

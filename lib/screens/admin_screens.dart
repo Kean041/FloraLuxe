@@ -1,4 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/sales_report.dart';
+import 'admin_dashboard.dart';
 
 import '../app_theme.dart';
 import '../models/flora_models.dart';
@@ -13,7 +17,11 @@ class AdminShell extends StatefulWidget {
     required this.onDeleteProduct,
     required this.onAdjustStock,
     required this.onAdvanceOrder,
-    required this.onSeedCatalog,
+    required this.onManageRiders,
+    required this.name,
+    required this.email,
+    required this.onRename,
+    required this.accountId,
     required this.onSignOut,
     super.key,
   });
@@ -25,8 +33,10 @@ class AdminShell extends StatefulWidget {
   onEditProduct;
   final ValueChanged<FlowerProduct> onDeleteProduct;
   final void Function(FlowerProduct product, int change) onAdjustStock;
-  final ValueChanged<FloraOrder> onAdvanceOrder;
-  final ValueChanged<BuildContext> onSeedCatalog;
+  final void Function(BuildContext, FloraOrder) onAdvanceOrder;
+  final ValueChanged<BuildContext> onManageRiders;
+  final String name, email, accountId;
+  final Future<void> Function(String name) onRename;
   final VoidCallback onSignOut;
 
   @override
@@ -35,152 +45,190 @@ class AdminShell extends StatefulWidget {
 
 class _AdminShellState extends State<AdminShell> {
   int _tab = 0;
+  OrderFilter _orders = OrderFilter.all;
+  bool _lowOnly = false;
+  int _threshold = 5;
+  SalesPeriod _period = SalesPeriod.week;
+  DateTime? _reportStart;
+  DateTime? _reportEnd;
+  SharedPreferences? _prefs;
+  String get _key => 'florist.${widget.accountId}';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _prefs = prefs;
+      _threshold = prefs.getInt('$_key.minimum') ?? 5;
+      _period =
+          SalesPeriod.values
+              .where((p) => p.name == prefs.getString('$_key.period'))
+              .firstOrNull ??
+          SalesPeriod.week;
+    });
+  }
+
+  void _navigate(
+    int tab, {
+    OrderFilter orders = OrderFilter.all,
+    bool lowOnly = false,
+  }) {
+    setState(() {
+      _tab = tab;
+      _orders = orders;
+      _lowOnly = lowOnly;
+    });
+  }
+
+  Future<void> _setPeriod(SalesPeriod period) async {
+    setState(() {
+      _period = period;
+      if (period != SalesPeriod.custom) {
+        _reportStart = null;
+        _reportEnd = null;
+      }
+    });
+    await _prefs?.setString('$_key.period', period.name);
+  }
+
+  void _setReportRange(DateTimeRange range) {
+    setState(() {
+      _period = SalesPeriod.custom;
+      _reportStart = range.start;
+      _reportEnd = range.end;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final low = widget.products.where((p) => p.stock < _threshold).toList();
     final pages = [
-      _AdminOverviewPage(
+      AdminDashboard(
         products: widget.products,
         orders: widget.orders,
-        onNavigate: (index) => setState(() => _tab = index),
-        onSignOut: widget.onSignOut,
+        period: _period,
+        onPeriod: _setPeriod,
+        reportStart: _reportStart,
+        reportEnd: _reportEnd,
+        onReportRange: _setReportRange,
+        lowCount: low.length,
+        threshold: _threshold,
+        onProducts: () => _navigate(1),
+        onOrders: (filter) => _navigate(2, orders: filter),
+        onLowStock: () => _navigate(3, lowOnly: true),
       ),
       _AdminProductsPage(
         products: widget.products,
         onAdd: widget.onAddProduct,
         onEdit: widget.onEditProduct,
         onDelete: widget.onDeleteProduct,
-        onSeedCatalog: widget.onSeedCatalog,
       ),
-      _AdminOrdersPage(orders: widget.orders, onAdvance: widget.onAdvanceOrder),
-      _InventoryPage(products: widget.products, onAdjust: widget.onAdjustStock),
+      _AdminOrdersPage(
+        orders: widget.orders.where(_orders.matches).toList(),
+        onAdvance: widget.onAdvanceOrder,
+      ),
+      _InventoryPage(
+        products: _lowOnly ? low : widget.products,
+        onAdjust: widget.onAdjustStock,
+      ),
     ];
+    final filtered =
+        _tab == 2 && _orders != OrderFilter.all || _tab == 3 && _lowOnly;
     return Scaffold(
       body: SafeArea(
-        child: IndexedStack(index: _tab, children: pages),
+        child: ShopFrame(
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 12, 12, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        ['Dashboard', 'Products', 'Orders', 'Stock'][_tab],
+                        style: displayStyle.copyWith(fontSize: 28),
+                      ),
+                    ),
+                    if (_tab == 0)
+                      IconButton.outlined(
+                        tooltip: 'Manage Riders',
+                        onPressed: () => widget.onManageRiders(context),
+                        icon: const Icon(
+                          Icons.delivery_dining,
+                          color: floraRose,
+                        ),
+                      ),
+                    if (_tab == 1)
+                      IconButton.filled(
+                        tooltip: 'Add product',
+                        onPressed: () => widget.onAddProduct(context),
+                        icon: const Icon(Icons.add),
+                      ),
+                    AdminMenu(
+                      onManageRiders: () => widget.onManageRiders(context),
+                      name: widget.name,
+                      email: widget.email,
+                      onRename: widget.onRename,
+                      onSignOut: widget.onSignOut,
+                    ),
+                  ],
+                ),
+              ),
+              if (filtered)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 18),
+                    child: InputChip(
+                      label: Text(
+                        _tab == 2
+                            ? _orders.label
+                            : 'Below $_threshold in stock',
+                      ),
+                      onDeleted: () => _navigate(_tab),
+                      deleteButtonTooltipMessage: 'Clear filter',
+                    ),
+                  ),
+                ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SlideTransition(
+                      position: Tween<Offset>(
+                        begin: const Offset(0.018, 0),
+                        end: Offset.zero,
+                      ).animate(animation),
+                      child: child,
+                    ),
+                  ),
+                  child: KeyedSubtree(key: ValueKey(_tab), child: pages[_tab]),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tab,
-        onDestinationSelected: (index) => setState(() => _tab = index),
+        onDestinationSelected: _navigate,
+        animationDuration: const Duration(milliseconds: 260),
         destinations: const [
-          NavigationDestination(
-            icon: Text('🏠', style: TextStyle(fontSize: 18)),
-            selectedIcon: Text('🏠', style: TextStyle(fontSize: 18)),
-            label: 'Overview',
-          ),
-          NavigationDestination(
-            icon: Text('💐', style: TextStyle(fontSize: 18)),
-            selectedIcon: Text('💐', style: TextStyle(fontSize: 18)),
-            label: 'Products',
-          ),
-          NavigationDestination(
-            icon: Text('📦', style: TextStyle(fontSize: 18)),
-            selectedIcon: Text('📦', style: TextStyle(fontSize: 18)),
-            label: 'Orders',
-          ),
-          NavigationDestination(
-            icon: Text('🛒', style: TextStyle(fontSize: 18)),
-            selectedIcon: Text('🛒', style: TextStyle(fontSize: 18)),
-            label: 'Inventory',
-          ),
+          NavigationDestination(icon: FloraNavIcon('📊'), label: 'Dashboard'),
+          NavigationDestination(icon: FloraNavIcon('🌺'), label: 'Products'),
+          NavigationDestination(icon: FloraNavIcon('🧾'), label: 'Orders'),
+          NavigationDestination(icon: FloraNavIcon('📋'), label: 'Stock'),
         ],
       ),
-    );
-  }
-}
-
-class _AdminOverviewPage extends StatelessWidget {
-  const _AdminOverviewPage({
-    required this.products,
-    required this.orders,
-    required this.onNavigate,
-    required this.onSignOut,
-  });
-
-  final List<FlowerProduct> products;
-  final List<FloraOrder> orders;
-  final ValueChanged<int> onNavigate;
-  final VoidCallback onSignOut;
-
-  @override
-  Widget build(BuildContext context) {
-    final revenue = orders.fold<double>(0, (sum, order) => sum + order.total);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(22, 22, 22, 28),
-      children: [
-        Row(
-          children: [
-            const Expanded(child: RoleHeader(title: 'Dashboard')),
-            IconButton(
-              tooltip: 'Sign out',
-              onPressed: () => confirmSignOut(context, onSignOut),
-              icon: const Icon(Icons.logout),
-            ),
-          ],
-        ),
-        const SizedBox(height: 22),
-        Row(
-          children: [
-            Expanded(
-              child: MetricCard(
-                label: 'Products',
-                value: '${products.length}',
-                icon: Icons.local_florist_outlined,
-              ),
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: MetricCard(
-                label: 'Orders',
-                value: '${orders.length}',
-                icon: Icons.receipt_long_outlined,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 11),
-        Row(
-          children: [
-            Expanded(
-              child: MetricCard(
-                label: 'To prepare',
-                value:
-                    '${orders.where((order) => order.status == OrderStatus.placed || order.status == OrderStatus.preparing).length}',
-                icon: Icons.pending_actions,
-              ),
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: MetricCard(
-                label: 'Sales (demo)',
-                value: formatMoney(revenue),
-                icon: Icons.trending_up,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 23),
-        Text('Quick actions', style: Theme.of(context).textTheme.titleLarge),
-        const SizedBox(height: 12),
-        QuickActionTile(
-          icon: Icons.add_circle_outline,
-          title: 'Add a product',
-          subtitle: 'Create a new flower listing',
-          onTap: () => onNavigate(1),
-        ),
-        QuickActionTile(
-          icon: Icons.receipt_long_outlined,
-          title: 'Manage orders',
-          subtitle: 'Review and prepare customer orders',
-          onTap: () => onNavigate(2),
-        ),
-        QuickActionTile(
-          icon: Icons.inventory_2_outlined,
-          title: 'Check inventory',
-          subtitle: 'Update flower stock quantities',
-          onTap: () => onNavigate(3),
-        ),
-      ],
     );
   }
 }
@@ -191,95 +239,167 @@ class _AdminProductsPage extends StatelessWidget {
     required this.onAdd,
     required this.onEdit,
     required this.onDelete,
-    required this.onSeedCatalog,
   });
 
   final List<FlowerProduct> products;
   final void Function(BuildContext context) onAdd;
   final void Function(BuildContext context, FlowerProduct product) onEdit;
   final ValueChanged<FlowerProduct> onDelete;
-  final ValueChanged<BuildContext> onSeedCatalog;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Products'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: FilledButton.icon(
-              onPressed: () => onAdd(context),
-              icon: const Icon(Icons.add, size: 19),
-              label: const Text('Add product'),
-            ),
-          ),
-        ],
-      ),
       body: products.isEmpty
           ? EmptyState(
               icon: Icons.spa_outlined,
               title: 'Your catalog starts here',
-              message: 'Add your own listings or load a starter catalog with example prices and stock.',
-              action: Column(
-                children: [
-                  FloraActionButton(
-                    label: 'Add your first product',
-                    onPressed: () => onAdd(context),
-                  ),
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () => onSeedCatalog(context),
-                    icon: const Icon(Icons.auto_awesome_outlined),
-                    label: const Text('Load starter catalog'),
-                  ),
-                ],
+              message: 'Add your first arrangement with a photo, price and available stock.',
+              action: FloraActionButton(
+                label: 'Add your first product',
+                onPressed: () => onAdd(context),
               ),
             )
           : ListView.separated(
-              padding: const EdgeInsets.all(20),
+              padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
               itemCount: products.length,
               separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (context, index) {
                 final product = products[index];
                 return Card(
-                  color: Colors.white,
-                  child: ListTile(
-                    leading: const CircleAvatar(
-                      backgroundColor: floraRosePale,
-                      child: Icon(Icons.local_florist, color: floraRose),
-                    ),
-                    title: Text(
-                      product.name,
-                      style: const TextStyle(
-                        color: floraPlum,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    subtitle: Text(
-                      '${product.category} - ${formatMoney(product.price)} - ${product.stock} in stock',
-                      style: const TextStyle(color: floraBorder),
-                    ),
-                    trailing: IconTheme(
-                      data: const IconThemeData(color: floraPlumLight),
-                      child: PopupMenuButton<String>(
-                        onSelected: (action) {
-                          if (action == 'Edit') onEdit(context, product);
-                          if (action == 'Delete') onDelete(product);
-                        },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'Edit', child: Text('Edit')),
-                          PopupMenuItem(value: 'Delete', child: Text('Delete')),
-                        ],
-                      ),
-                    ),
+                  color: floraPlumLight,
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
                     onTap: () => onEdit(context, product),
+                    child: Column(
+                      children: [
+                        ListTile(
+                          leading: ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox.square(
+                              dimension: 52,
+                              child: BouquetImage(product),
+                            ),
+                          ),
+                          title: Text(
+                            product.name,
+                            style: const TextStyle(
+                              color: floraInk,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            product.category,
+                            style: const TextStyle(color: floraMuted),
+                          ),
+                          trailing: IconTheme(
+                            data: const IconThemeData(color: floraMuted),
+                            child: PopupMenuButton<String>(
+                              onSelected: (action) async {
+                                if (action == 'Edit') onEdit(context, product);
+                                if (action == 'Delete') {
+                                  final confirmed = await showDialog<bool>(
+                                    context: context,
+                                    builder: (context) => AlertDialog(
+                                      title: const Text('Delete product?'),
+                                      content: Text(
+                                        'Remove ${product.name} from the shop?',
+                                      ),
+                                      actions: [
+                                        TextButton(
+                                          onPressed: () =>
+                                              Navigator.pop(context),
+                                          child: const Text('Cancel'),
+                                        ),
+                                        FilledButton(
+                                          onPressed: () =>
+                                              Navigator.pop(context, true),
+                                          child: const Text('Delete'),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                  if (confirmed == true && context.mounted) {
+                                    onDelete(product);
+                                  }
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'Edit',
+                                  child: Text('Edit'),
+                                ),
+                                PopupMenuItem(
+                                  value: 'Delete',
+                                  child: Text('Delete'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const Divider(
+                          indent: 16,
+                          endIndent: 16,
+                          color: floraBorder,
+                          height: 1,
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 12,
+                          ),
+                          child: Row(
+                            children: [
+                              _ProductValue(
+                                Icons.sell_outlined,
+                                formatMoney(product.price),
+                              ),
+                              const SizedBox(width: 24),
+                              _ProductValue(
+                                Icons.inventory_2_outlined,
+                                '${product.stock} in stock',
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 );
               },
             ),
     );
   }
+}
+
+class _ProductValue extends StatelessWidget {
+  const _ProductValue(this.icon, this.value);
+
+  final IconData icon;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+    child: Row(
+      children: [
+        Icon(icon, size: 18, color: floraRose),
+        const SizedBox(width: 6),
+        Expanded(
+          child: FittedBox(
+            alignment: Alignment.centerRight,
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              textAlign: TextAlign.right,
+              style: const TextStyle(
+                color: floraMuted,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 class _InventoryPage extends StatelessWidget {
@@ -291,12 +411,11 @@ class _InventoryPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Inventory')),
       body: products.isEmpty
           ? const EmptyState(
               icon: Icons.inventory_2_outlined,
-              title: 'No inventory to track',
-              message: 'Products you add will appear here for stock updates.',
+              title: 'No products here',
+              message: 'No inventory matches the current view.',
             )
           : ListView.separated(
               padding: const EdgeInsets.all(20),
@@ -305,28 +424,22 @@ class _InventoryPage extends StatelessWidget {
               itemBuilder: (_, index) {
                 final product = products[index];
                 return Card(
-                  color: Colors.white,
+                  color: floraPlumLight,
                   child: ListTile(
                     title: Text(
                       product.name,
                       style: const TextStyle(
-                        color: floraPlum,
+                        color: floraInk,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    subtitle: Text(
-                      product.stock == 0
-                          ? 'Out of stock'
-                          : '${product.stock} available',
-                      style: const TextStyle(color: floraBorder),
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    subtitle: Row(
                       children: [
                         IconButton(
                           tooltip: 'Decrease stock',
+                          visualDensity: VisualDensity.compact,
                           style: IconButton.styleFrom(
-                            foregroundColor: floraPlumLight,
+                            foregroundColor: floraRose,
                             disabledForegroundColor: floraBorder,
                           ),
                           onPressed: product.stock > 0
@@ -334,21 +447,29 @@ class _InventoryPage extends StatelessWidget {
                               : null,
                           icon: const Icon(Icons.remove_circle_outline),
                         ),
-                        Text(
-                          '${product.stock}',
-                          style: const TextStyle(
-                            color: floraPlum,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
                         IconButton(
                           tooltip: 'Increase stock',
+                          visualDensity: VisualDensity.compact,
                           style: IconButton.styleFrom(
-                            foregroundColor: floraPlumLight,
+                            foregroundColor: floraRose,
                             disabledForegroundColor: floraBorder,
                           ),
-                          onPressed: () => onAdjust(product, 1),
+                          onPressed: product.stock >= 9999
+                              ? null
+                              : () => onAdjust(product, 1),
                           icon: const Icon(Icons.add_circle_outline),
+                        ),
+                        Expanded(
+                          child: Text(
+                            product.stock == 0
+                                ? 'Out of stock'
+                                : '${product.stock} available',
+                            textAlign: TextAlign.right,
+                            style: const TextStyle(
+                              color: floraMuted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
                       ],
                     ),
@@ -364,17 +485,16 @@ class _AdminOrdersPage extends StatelessWidget {
   const _AdminOrdersPage({required this.orders, required this.onAdvance});
 
   final List<FloraOrder> orders;
-  final ValueChanged<FloraOrder> onAdvance;
+  final void Function(BuildContext, FloraOrder) onAdvance;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Orders')),
       body: orders.isEmpty
           ? const EmptyState(
               icon: Icons.receipt_long_outlined,
               title: 'No orders yet',
-              message: 'Customer orders will show here when they are placed.',
+              message: 'No orders match the current view.',
             )
           : ListView.separated(
               padding: const EdgeInsets.all(20),
@@ -384,187 +504,18 @@ class _AdminOrdersPage extends StatelessWidget {
                 order: orders[index],
                 action:
                     orders[index].status == OrderStatus.placed ||
-                        orders[index].status == OrderStatus.preparing
+                        orders[index].needsAssignment
                     ? OutlinedButton(
-                        onPressed: () => onAdvance(orders[index]),
+                        onPressed: () => onAdvance(context, orders[index]),
                         child: Text(
                           orders[index].status == OrderStatus.placed
                               ? 'Start preparing'
-                              : 'Ready for pickup',
+                              : 'Assign rider',
                         ),
                       )
                     : null,
               ),
             ),
-    );
-  }
-}
-
-class ProductEditorSheet extends StatefulWidget {
-  const ProductEditorSheet({
-    required this.product,
-    required this.onSave,
-    super.key,
-  });
-
-  final FlowerProduct? product;
-  final void Function(
-    String name,
-    String category,
-    String description,
-    double price,
-    int stock,
-  )
-  onSave;
-
-  @override
-  State<ProductEditorSheet> createState() => _ProductEditorSheetState();
-}
-
-class _ProductEditorSheetState extends State<ProductEditorSheet> {
-  late final _name = TextEditingController(text: widget.product?.name);
-  late final _description = TextEditingController(
-    text: widget.product?.description,
-  );
-  late final _price = TextEditingController(
-    text: widget.product?.price.toString(),
-  );
-  late final _stock = TextEditingController(
-    text: widget.product?.stock.toString(),
-  );
-  String _category = 'Roses';
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _category = widget.product?.category ?? 'Roses';
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _description.dispose();
-    _price.dispose();
-    _stock.dispose();
-    super.dispose();
-  }
-
-  void _save() {
-    final name = _name.text.trim();
-    final price = double.tryParse(_price.text.trim());
-    final stock = int.tryParse(_stock.text.trim());
-    if (name.isEmpty ||
-        price == null ||
-        price <= 0 ||
-        stock == null ||
-        stock < 0) {
-      setState(
-        () => _error = 'Enter a name, a price above zero, and valid stock.',
-      );
-      return;
-    }
-    widget.onSave(name, _category, _description.text.trim(), price, stock);
-    Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          22,
-          18,
-          22,
-          MediaQuery.viewInsetsOf(context).bottom + 20,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.product == null ? 'Add a product' : 'Edit product',
-                      style: Theme.of(context).textTheme.titleLarge,
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              FloraInputField(
-                controller: _name,
-                label: 'Product name',
-                icon: Icons.local_florist_outlined,
-              ),
-              const SizedBox(height: 11),
-              DropdownButtonFormField<String>(
-                initialValue: _category,
-                decoration: fieldDecoration(
-                  'Category',
-                  Icons.category_outlined,
-                ),
-                items: const ['Roses', 'Tulips', 'Mixed', 'Other']
-                    .map(
-                      (category) => DropdownMenuItem(
-                        value: category,
-                        child: Text(category),
-                      ),
-                    )
-                    .toList(),
-                onChanged: (value) =>
-                    setState(() => _category = value ?? 'Roses'),
-              ),
-              const SizedBox(height: 11),
-              FloraInputField(
-                controller: _description,
-                label: 'Description',
-                icon: Icons.notes_outlined,
-                maxLines: 2,
-              ),
-              const SizedBox(height: 11),
-              Row(
-                children: [
-                  Expanded(
-                    child: FloraInputField(
-                      controller: _price,
-                      label: 'Price',
-                      icon: Icons.payments_outlined,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: FloraInputField(
-                      controller: _stock,
-                      label: 'Stock',
-                      icon: Icons.inventory_2_outlined,
-                      keyboardType: TextInputType.number,
-                    ),
-                  ),
-                ],
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 10),
-                Text(_error!, style: const TextStyle(color: Colors.red)),
-              ],
-              const SizedBox(height: 18),
-              FloraActionButton(
-                label: widget.product == null ? 'Save product' : 'Save changes',
-                onPressed: _save,
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }
